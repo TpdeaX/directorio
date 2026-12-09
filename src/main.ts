@@ -2,8 +2,18 @@ import './style.css';
 import { Icons } from './icons';
 import { cloudSync, SUPABASE_SETUP_SQL } from './services/CloudSync';
 import {
+  mergeSharedRecents,
+  readSharedRecents,
+  recordSharedRecent,
+  SHARED_RECENT_KEY,
+  writeSharedRecents,
+} from './services/SharedRecent';
+import { bindCustomControls, renderCustomSelect, setCustomSelectValue } from './ui/CustomControls';
+import { startSpotlightTour, type TourStep } from './ui/SpotlightTour';
+import {
   buildCompanionSummary,
   buildDailyRoutePlan,
+  computeInitials,
   DAILY_ROUTE_STORAGE_KEY,
   directoryStore,
   readArenaCatalogMeta,
@@ -37,6 +47,13 @@ const DOMAIN_LABELS: Record<Exclude<DirectoryCategory, 'all'>, string> = {
   personal: 'Personal',
 };
 
+const APP_ICON = {
+  directorio: Icons.link,
+  atelier: Icons.bookOpen,
+  unumbral: Icons.graduation,
+  arena: Icons.gamepad,
+};
+
 const root = document.getElementById('app')!;
 let editMode = false;
 let showAddForm = false;
@@ -44,14 +61,16 @@ let showHidden = false;
 let searchQuery = '';
 let activeModal: 'none' | 'cloud' | 'profile' = 'none';
 let cloudStatusMsg = '';
-let showSql = false;
-let showEcoTutorial = (() => {
-  try {
-    return typeof sessionStorage !== 'undefined' && sessionStorage.getItem('dir-eco-tut-open') === '1';
-  } catch {
-    return false;
-  }
-})();
+let cloudTab: 'conn' | 'backup' | 'sql' = 'conn';
+let renderedModal: 'none' | 'cloud' | 'profile' = 'none';
+const TOUR_SEEN_KEY = 'dir_tour_seen_v1';
+const TOUR_STEPS: TourStep[] = [
+  { selector: '.dir-daily-route-card', title: 'Ruta de Hoy (15 min)', body: 'Tres pasos cortos para hoy. Marca cada uno al terminarlo.' },
+  { selector: '.dir-active-leg', title: 'Recientes y pendientes', body: 'Vuelve a lo último que abriste en cualquiera de las apps.' },
+  { selector: '.dir-toolbar', title: 'Buscador y filtros', body: 'Pulsa / para buscar un módulo o filtra por app.' },
+  { selector: '#dir-open-cloud', title: 'Nube y respaldo', body: 'Opcional: sincroniza entre equipos o descarga un .json. Sin conexión todo sigue guardado aquí.' },
+  { selector: '.eco-switch', title: 'Barra del ecosistema', body: 'Cambia de app desde cualquier pantalla.' },
+];
 let remoteScopes: Partial<Record<EcosystemScope, { payload: unknown; updated_at: number }>> = {};
 let remoteDocsCount: number | null = null;
 
@@ -126,7 +145,7 @@ function buildTiles(): DirectoryTileDef[] {
       accent: '#9a6b12',
       icon: Icons.palette,
       href: resolveEcosystemAppUrl('atelier', 'drawing'),
-      metric: () => '56 láminas + 12 retos',
+      metric: () => '64 láminas + 12 retos',
     },
     {
       id: 'mod-typing',
@@ -196,7 +215,7 @@ function buildTiles(): DirectoryTileDef[] {
       accent: '#9a6b12',
       icon: Icons.scale,
       href: resolveEcosystemAppUrl('atelier', 'critical'),
-      metric: () => '18 sesgos/falacias y matriz ponderada',
+      metric: () => '45 sesgos/falacias y matriz ponderada',
     },
     {
       id: 'mod-writing',
@@ -316,113 +335,129 @@ function buildTiles(): DirectoryTileDef[] {
   return ordered;
 }
 
+function cloudTabBtn(id: typeof cloudTab, label: string): string {
+  return `<button type="button" class="dir-tab ${cloudTab === id ? 'is-active' : ''}" role="tab" aria-selected="${cloudTab === id}" data-cloud-tab="${id}">${label}</button>`;
+}
+
 function renderCloudModal(): string {
   const cfg = cloudSync.getConfig();
   return `
-    <div class="dir-overlay" id="dir-modal-overlay">
-      <div class="dir-modal" role="dialog" aria-modal="true" aria-label="Nube Supabase y Respaldo del Ecosistema">
-        <div class="dir-modal-head">
-          <h2>Nube Supabase y Respaldo del Ecosistema</h2>
-          <button type="button" class="dir-close-btn" data-close-modal aria-label="Cerrar">${Icons.closeX(16)}</button>
-        </div>
-        <p class="dir-empty">
-          Guarda y sincroniza con el mismo <strong>código de espacio</strong>: orden del directorio, accesos propios, cuadernos/PDFs, perfil Atelier, respaldo de UNUmbral y puntajes de OMNI ARENA.
-        </p>
-        <form class="dir-form" id="dir-cloud-form">
+    <dialog class="dir-modal" id="dir-modal" aria-labelledby="dir-modal-title">
+      <div class="dir-modal-head">
+        <h2 id="dir-modal-title">Nube y respaldo</h2>
+        <button type="button" class="dir-close-btn" data-close-modal aria-label="Cerrar">${Icons.closeX(16)}</button>
+      </div>
+      <div class="dir-filter-tabs" role="tablist">
+        ${cloudTabBtn('conn', 'Conexión')}${cloudTabBtn('backup', 'Respaldo .json')}${cloudTabBtn('sql', 'SQL')}
+      </div>
+      <div class="dir-modal-body">
+        <form class="dir-form" id="dir-cloud-form" data-cloud-panel="conn" ${cloudTab === 'conn' ? '' : 'hidden'}>
           <label>
             <span>Supabase Project URL</span>
-            <input type="url" id="dir-sb-url" value="${esc(cfg.supabaseUrl)}" placeholder="https://tuproyecto.supabase.co" />
+            <input type="url" id="dir-sb-url" value="${esc(cfg.supabaseUrl)}" placeholder="Ej.: https://abcdefghijklmno.supabase.co" />
           </label>
           <label>
             <span>Supabase Anon Key</span>
-            <input type="text" id="dir-sb-key" value="${esc(cfg.supabaseAnonKey)}" placeholder="eyJhbGciOi..." />
+            <input type="text" id="dir-sb-key" value="${esc(cfg.supabaseAnonKey)}" placeholder="Ej.: eyJhbGciOiJIUzI1NiIs…" />
           </label>
           <label>
-            <span>Código de espacio compartido</span>
-            <input type="text" id="dir-sb-space" value="${esc(cfg.spaceCode)}" placeholder="joseph-ecosistema" />
+            <span>Código de espacio (el mismo en todos tus equipos)</span>
+            <input type="text" id="dir-sb-space" value="${esc(cfg.spaceCode)}" placeholder="Ej.: mi-espacio-2026" minlength="3" />
           </label>
           <label class="dir-inline-check">
             <input type="checkbox" id="dir-sb-auto" ${cfg.autoSync ? 'checked' : ''} />
-            <span>Guardar automáticamente cada modificación</span>
+            <span>Guardar automáticamente cada cambio</span>
           </label>
-
-          ${cloudStatusMsg ? `<p class="dir-status-msg">${esc(cloudStatusMsg)}</p>` : ''}
-
           <div class="dir-form-actions">
-            <button type="submit" class="dir-btn dir-btn-primary">${Icons.cloud(15)}<span>Guardar y probar conexión</span></button>
-            <button type="button" class="dir-btn" id="dir-sb-sync-now">${Icons.refresh(15)}<span>Sincronizar ahora</span></button>
-            <button type="button" class="dir-btn" id="dir-sb-copy-token">${Icons.link(15)}<span>Copiar llave rápida</span></button>
-            <button type="button" class="dir-btn" id="dir-sb-paste-token">Pegar llave rápida</button>
+            <button type="button" class="dir-btn dir-btn-sm" id="dir-sb-copy-token">${Icons.link(14)}<span>Copiar llave rápida</span></button>
+            <button type="button" class="dir-btn dir-btn-sm" id="dir-sb-paste-token">Pegar llave rápida</button>
           </div>
         </form>
-
-        <div class="dir-sql-box">
+        <div data-cloud-panel="backup" ${cloudTab === 'backup' ? '' : 'hidden'}>
+          <p class="dir-empty">El .json guarda la configuración del Directorio y los datos de las apps en este navegador. Al importar se restaura la configuración del Directorio.</p>
+        </div>
+        <div data-cloud-panel="sql" ${cloudTab === 'sql' ? '' : 'hidden'}>
+          <p class="dir-empty">Solo la primera vez: copia el script, pégalo en Supabase → SQL Editor y pulsa Run. Crea las tablas del ecosistema.</p>
           <div class="dir-form-actions">
-            <button type="button" class="dir-btn dir-btn-sm" id="dir-toggle-sql">${showSql ? 'Ocultar SQL' : 'Ver SQL para Supabase'}</button>
-            <button type="button" class="dir-btn dir-btn-sm" id="dir-copy-sql">Copiar SQL completo</button>
-            <button type="button" class="dir-btn dir-btn-sm" id="dir-export-all">${Icons.download(14)}<span>Exportar respaldo .json</span></button>
-            <label class="dir-btn dir-btn-sm" style="cursor:pointer;">
-              ${Icons.upload(14)}<span>Importar .json</span>
-              <input type="file" id="dir-import-all" accept=".json,application/json" style="display:none" />
-            </label>
+            <button type="button" class="dir-btn" id="dir-copy-sql">Copiar SQL completo</button>
+            <button type="button" class="dir-btn" id="dir-download-sql">${Icons.download(14)}<span>Descargar .sql</span></button>
           </div>
-          ${showSql ? `<pre class="dir-sql-pre">${esc(SUPABASE_SETUP_SQL)}</pre>` : ''}
         </div>
       </div>
-    </div>
+      <p class="dir-status-msg" role="status" ${cloudStatusMsg ? '' : 'hidden'}>${esc(cloudStatusMsg)}</p>
+      <div class="dir-modal-foot">
+        <button type="submit" form="dir-cloud-form" class="dir-btn dir-btn-primary">${Icons.cloud(15)}<span>Guardar y conectar</span></button>
+        <button type="button" class="dir-btn" id="dir-sb-sync-now">${Icons.refresh(15)}<span>Sincronizar ahora</span></button>
+        <button type="button" class="dir-btn" id="dir-export-all">${Icons.download(14)}<span>Exportar .json</span></button>
+        <button type="button" class="dir-btn" id="dir-import-btn">${Icons.upload(14)}<span>Importar .json</span></button>
+        <input type="file" id="dir-import-all" accept=".json,application/json" hidden />
+      </div>
+    </dialog>
   `;
 }
 
 function renderProfileModal(): string {
   const dir = directoryStore.get();
+  const theme = directoryStore.getTheme();
+  const themeBtn = (id: 'day' | 'night', label: string) =>
+    `<button type="button" class="dir-tab ${theme === id ? 'is-active' : ''}" data-set-theme="${id}" aria-pressed="${theme === id}">${label}</button>`;
   return `
-    <div class="dir-overlay" id="dir-modal-overlay">
-      <div class="dir-modal" role="dialog" aria-modal="true" aria-label="Perfil y enlaces del Directorio">
-        <div class="dir-modal-head">
-          <h2>Perfil y configuración del Directorio</h2>
-          <button type="button" class="dir-close-btn" data-close-modal aria-label="Cerrar">${Icons.closeX(16)}</button>
-        </div>
-        <form class="dir-form" id="dir-profile-form">
+    <dialog class="dir-modal" id="dir-modal" aria-labelledby="dir-modal-title">
+      <div class="dir-modal-head">
+        <h2 id="dir-modal-title">Perfil</h2>
+        <button type="button" class="dir-close-btn" data-close-modal aria-label="Cerrar">${Icons.closeX(16)}</button>
+      </div>
+      <form class="dir-form dir-modal-body" id="dir-profile-form">
+        <div class="dir-profile-preview">
+          <span class="dir-avatar" id="dir-prof-avatar">${esc(dir.userInitials)}</span>
           <label>
             <span>Nombre visible</span>
-            <input type="text" id="dir-prof-name" value="${esc(dir.userName)}" required />
+            <input type="text" id="dir-prof-name" value="${esc(dir.userName)}" placeholder="Ej.: Ana Torres" required />
           </label>
-          <label>
-            <span>Sede o subtítulo personal</span>
-            <input type="text" id="dir-prof-sub" value="${esc(dir.userSubtitle)}" />
-          </label>
-          <label>
-            <span>Iniciales del avatar (máx. 3)</span>
-            <input type="text" id="dir-prof-init" maxlength="3" value="${esc(dir.userInitials)}" />
-          </label>
-          <label>
-            <span>Título del Directorio</span>
-            <input type="text" id="dir-prof-title" value="${esc(dir.ecosystemTitle)}" />
-          </label>
-          <label>
-            <span>Subtítulo del Directorio</span>
-            <input type="text" id="dir-prof-subtitle" value="${esc(dir.ecosystemSubtitle)}" />
-          </label>
-          <label>
-            <span>URL personalizada Atelier Diario (opcional)</span>
-            <input type="url" id="dir-prof-atelier" value="${esc(dir.companionUrls.atelier ?? '')}" placeholder="https://tpdeax.github.io/atelier-diario/" />
-          </label>
-          <label>
-            <span>URL personalizada UNUmbral (opcional)</span>
-            <input type="url" id="dir-prof-unumbral" value="${esc(dir.companionUrls.unumbral)}" placeholder="https://tpdeax.github.io/UNUmbral/" />
-          </label>
-          <label>
-            <span>URL personalizada OMNI ARENA (opcional)</span>
-            <input type="url" id="dir-prof-arena" value="${esc(dir.companionUrls.arena)}" placeholder="https://tpdeax.github.io/omni-arena/" />
-          </label>
-          <div class="dir-form-actions">
-            <button type="submit" class="dir-btn dir-btn-primary">${Icons.check(15)}<span>Guardar y sincronizar</span></button>
-            <button type="button" class="dir-btn" id="dir-reset-layout">Restablecer orden original</button>
-          </div>
-        </form>
+        </div>
+        <div class="dir-filter-tabs" role="group" aria-label="Tema">${themeBtn('day', 'Día')}${themeBtn('night', 'Noche')}</div>
+      </form>
+      <div class="dir-modal-foot">
+        <button type="submit" form="dir-profile-form" class="dir-btn dir-btn-primary">${Icons.check(15)}<span>Guardar cambios</span></button>
+        <button type="button" class="dir-btn" data-open-cloud>Abrir Nube</button>
+        <button type="button" class="dir-btn" id="dir-reset-layout">Restaurar orden</button>
       </div>
-    </div>
+    </dialog>
   `;
+}
+
+function setCloudStatus(message: string): void {
+  cloudStatusMsg = message;
+  const el = root.querySelector<HTMLElement>('.dir-status-msg');
+  if (!el) return;
+  el.textContent = message;
+  el.hidden = !message;
+}
+
+function confirmDiscard(): boolean {
+  const input = root.querySelector<HTMLInputElement>('#dir-prof-name');
+  return !input || input.value === input.defaultValue || window.confirm('¿Descartar cambios del perfil?');
+}
+
+function closeModal(): void {
+  if (!confirmDiscard()) return;
+  activeModal = 'none';
+  cloudStatusMsg = '';
+  renderApp();
+}
+
+function cloudPillLabel(): string {
+  if (!cloudSync.isConfigured()) return 'Conectar nube';
+  return cloudSync.lastError ? 'Modo local' : `Nube · ${cloudSync.getConfig().spaceCode}`;
+}
+
+function downloadFile(name: string, content: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 async function syncWithSupabase(pushLocalFirst = false): Promise<void> {
@@ -435,6 +470,13 @@ async function syncWithSupabase(pushLocalFirst = false): Promise<void> {
     cloudSync.pullDocsCount(),
   ]);
   remoteScopes = scopes;
+  if (!cloudSync.lastError) {
+    const merged = mergeSharedRecents(readSharedRecents(), scopes.shared_recent?.payload);
+    writeSharedRecents(merged);
+    if (merged.length && JSON.stringify(merged) !== JSON.stringify(scopes.shared_recent?.payload)) {
+      void cloudSync.pushScope('shared_recent', merged);
+    }
+  }
   if (docsCount !== null) remoteDocsCount = docsCount;
   const remoteDir = scopes.directory_config?.payload as Parameters<typeof directoryStore.applyRemote>[0];
   if (remoteDir) {
@@ -539,13 +581,7 @@ function renderApp(): void {
   }
 
   const dir = directoryStore.get();
-  const syncCfg = cloudSync.getConfig();
   const configured = cloudSync.isConfigured();
-  const cloudLabel = configured
-    ? cloudSync.lastError
-      ? 'Nube aviso'
-      : `Supabase · ${syncCfg.spaceCode}`
-    : 'Supabase';
 
   const summary = buildCompanionSummary(remoteScopes, remoteDocsCount);
   const tiles = buildTiles();
@@ -601,9 +637,9 @@ function renderApp(): void {
           </div>
 
           <div class="dir-topbar-actions">
-            <button type="button" class="dir-cloud-pill ${configured ? 'is-live' : ''} ${cloudSync.lastError ? 'is-err' : ''}" id="dir-open-cloud">
+            <button type="button" class="dir-cloud-pill ${configured ? 'is-live' : ''} ${cloudSync.lastError ? 'is-err' : ''}" id="dir-open-cloud" title="${esc(cloudSync.lastError || 'Nube y respaldo')}">
               ${Icons.cloud(14)}
-              <span>${esc(cloudLabel)}</span>
+              <span>${esc(cloudPillLabel())}</span>
             </button>
 
             <button type="button" class="dir-btn dir-btn-sm dir-theme-btn" id="dir-theme-toggle" title="${theme === 'day' ? 'Cambiar a modo noche' : 'Cambiar a modo día'}" aria-pressed="${theme === 'night'}">
@@ -611,11 +647,10 @@ function renderApp(): void {
               <span>${theme === 'day' ? 'Día' : 'Noche'}</span>
             </button>
 
-            <button type="button" class="dir-profile-chip" id="dir-open-profile" title="Editar perfil y enlaces">
+            <button type="button" class="dir-profile-chip" id="dir-open-profile" title="Editar perfil">
               <span class="dir-avatar">${esc(dir.userInitials)}</span>
               <span class="dir-profile-meta">
                 <strong>${esc(dir.userName)}</strong>
-                <small>${esc(dir.userSubtitle)}</small>
               </span>
               ${Icons.chevronDown(13)}
             </button>
@@ -624,6 +659,8 @@ function renderApp(): void {
               ${Icons.heartPulse(14)}
               <span>SOS Calma</span>
             </a>
+
+            <button type="button" class="dir-btn dir-btn-sm dir-help-btn" id="dir-tour-btn" title="Guía paso a paso" aria-label="Guía paso a paso">?</button>
           </div>
         </div>
       </header>
@@ -637,10 +674,10 @@ function renderApp(): void {
 
           ${renderDailyRouteCard(summary)}
 
-          <section class="dir-active-leg" aria-label="Donde lo dejaste">
+          <section class="dir-active-leg" aria-label="Recientes del ecosistema">
             <div class="dir-leg-head">
-              <h2>Donde lo dejaste</h2>
-              <span class="dir-leg-time">${summary.atelierResume ? esc(summary.atelierResume.timeLabel) : 'Listo'}</span>
+              <h2>Recientes del ecosistema</h2>
+              ${summary.atelierResume ? `<span class="dir-leg-time">${esc(summary.atelierResume.timeLabel)}</span>` : ''}
             </div>
             ${
               summary.atelierResume
@@ -652,24 +689,23 @@ function renderApp(): void {
                   <a class="dir-btn dir-btn-primary dir-btn-sm" href="${esc(summary.atelierResume.href)}">Retomar sesión ${Icons.arrowRight(14)}</a>
                 </div>
               </div>`
-                : `
-              <div class="dir-cockpit-resume">
-                <strong>Sin sesión reciente registrada</strong>
-                <p>Abre cualquier taller de Atelier Diario y aquí aparecerá tu punto exacto de retorno.</p>
-                <div>
-                  <a class="dir-btn dir-btn-primary dir-btn-sm" href="${esc(resolveEcoUrl('atelier'))}">Abrir Atelier Diario ${Icons.arrowRight(14)}</a>
-                </div>
-              </div>`
+                : ''
             }
             ${
-              summary.atelierRecent.length > 0
-                ? `<div class="dir-recent-row">${summary.atelierRecent
+              summary.sharedRecent.length > 0
+                ? `<ul class="dir-recent-list">${summary.sharedRecent
                     .map(
-                      (r) =>
-                        `<a class="dir-recent-pill" href="${esc(r.href)}">${esc(r.label)} · ${esc(r.timeLabel)}</a>`
+                      (r) => `
+                    <li><a class="dir-recent-item" href="${esc(r.href)}">
+                      <span aria-hidden="true">${APP_ICON[r.app](16)}</span>
+                      <span class="dir-recent-copy"><strong>${esc(r.title)}</strong>${r.subtitle ? `<small>${esc(r.subtitle)}</small>` : ''}</span>
+                      <small>${esc(r.timeLabel)}</small>
+                    </a></li>`
                     )
-                    .join('')}</div>`
-                : ''
+                    .join('')}</ul>`
+                : summary.atelierResume
+                  ? ''
+                  : '<p class="dir-empty">Aún no hay actividad. Lo que abras en cualquier app aparecerá aquí.</p>'
             }
           </section>
 
@@ -749,7 +785,7 @@ function renderApp(): void {
                   id="dir-search"
                   class="dir-search-input"
                   value="${esc(searchQuery)}"
-                  placeholder="Buscar módulo..."
+                  placeholder="Ej.: dibujo"
                   aria-label="Buscar módulo o acceso"
                 />
                 ${
@@ -783,25 +819,30 @@ function renderApp(): void {
               <div class="dir-custom-form-grid">
                 <label>
                   <span>Nombre del módulo o enlace</span>
-                  <input type="text" id="dir-new-title" required placeholder="Ej. Portal UNU o Notion" />
+                  <input type="text" id="dir-new-title" required placeholder="Ej.: Portal UNU" />
                 </label>
                 <label>
                   <span>Subtítulo</span>
-                  <input type="text" id="dir-new-sub" placeholder="Ej. Acceso rápido" />
+                  <input type="text" id="dir-new-sub" placeholder="Ej.: Matrícula y notas" />
                 </label>
                 <label>
                   <span>URL completa</span>
-                  <input type="url" id="dir-new-url" required placeholder="https://..." />
+                  <input type="url" id="dir-new-url" required placeholder="Ej.: https://www.unu.edu.pe" />
                 </label>
-                <label>
+                <div class="dir-field">
                   <span>Categoría</span>
-                  <select id="dir-new-cat">
-                    <option value="personal">Mis Accesos</option>
-                    <option value="universidad">Universidad</option>
-                    <option value="atelier">Atelier Diario</option>
-                    <option value="entrenamiento">Entrenamiento</option>
-                  </select>
-                </label>
+                  ${renderCustomSelect({
+                    id: 'dir-new-cat',
+                    value: 'personal',
+                    ariaLabel: 'Categoría',
+                    options: [
+                      { value: 'personal', label: 'Mis Accesos' },
+                      { value: 'universidad', label: 'Universidad' },
+                      { value: 'atelier', label: 'Atelier Diario' },
+                      { value: 'entrenamiento', label: 'Entrenamiento' },
+                    ],
+                  })}
+                </div>
                 <label>
                   <span>Color del indicador</span>
                   <input type="color" id="dir-new-color" value="#7b2cbf" />
@@ -832,7 +873,7 @@ function renderApp(): void {
                       const pinned = dir.pinnedIds.includes(tile.id);
                       const hidden = dir.hiddenIds.includes(tile.id);
                       return `
-                        <article class="dir-tile ${pinned ? 'is-pinned' : ''} ${hidden ? 'is-hidden-preview' : ''}" data-domain="${tile.category}">
+                        <article class="dir-tile ${pinned ? 'is-pinned' : ''} ${hidden ? 'is-hidden-preview' : ''}" data-domain="${tile.category}" ${tile.isCustom ? 'data-custom' : ''}>
                           <a class="dir-tile-open" href="${esc(tile.href)}">
                             <div class="dir-tile-head">
                               <span class="dir-domain-pill">${esc(DOMAIN_LABELS[tile.category])}</span>
@@ -921,53 +962,6 @@ function renderApp(): void {
               }
             </div>
           </section>
-
-          <section class="dir-card dir-tutorial-card ${showEcoTutorial ? 'is-open' : ''}" aria-label="Guía del Ecosistema">
-            <div class="dir-tutorial-head">
-              <div class="dir-tutorial-title-wrap">
-                <span class="dir-tutorial-icon">${Icons.bookOpen(16)}</span>
-                <div>
-                  <h2>Guía rápida del Ecosistema</h2>
-                  <p>Cómo se conectan las 4 apps y cómo sincronizar tu código de espacio en Supabase.</p>
-                </div>
-              </div>
-              <button type="button" class="dir-btn dir-btn-sm" id="dir-toggle-eco-tut" aria-expanded="${showEcoTutorial ? 'true' : 'false'}">
-                <span>${showEcoTutorial ? 'Ocultar' : 'Ver guía'}</span>
-                ${Icons.chevronDown(14)}
-              </button>
-            </div>
-            ${
-              showEcoTutorial
-                ? `<div class="dir-tutorial-body">
-                    <div class="dir-tutorial-steps">
-                      <div class="dir-tutorial-step">
-                        <div class="dir-tutorial-step-head">${Icons.grid(15)}<strong>1. Directorio</strong></div>
-                        <p>Puerta única del ecosistema. Dirige tu Ruta de Hoy (15 min), busca cualquier módulo y gestiona accesos fijados o externos.</p>
-                      </div>
-                      <div class="dir-tutorial-step">
-                        <div class="dir-tutorial-step-head">${Icons.bookOpen(15)}<strong>2. Atelier Diario</strong></div>
-                        <p>17 talleres prácticos: Brújula, Cuaderno/PDF, Lector RSVP, Caligrafía, Dibujo, Postura Pro, Carrera, Canto y Calma.</p>
-                      </div>
-                      <div class="dir-tutorial-step">
-                        <div class="dir-tutorial-step-head">${Icons.graduation(15)}<strong>3. UNUmbral</strong></div>
-                        <p>Organizador universitario offline-first: horario 12h, notas vigesimales, alertas 10/20/30%, huecos y transferencia QR.</p>
-                      </div>
-                      <div class="dir-tutorial-step">
-                        <div class="dir-tutorial-step-head">${Icons.omni(15)}<strong>4. OMNI ARENA</strong></div>
-                        <p>40 disciplinas 2D/3D, 22 academias (música, IQ, ajedrez, Rubik), NeuroLab++ y radar de 5 ejes.</p>
-                      </div>
-                    </div>
-                    <div class="dir-tutorial-cloud">
-                      <div class="dir-tutorial-cloud-copy">
-                        <span>${Icons.cloud(15)}</span>
-                        <span><strong>Sincronización Supabase:</strong> usa el mismo <em>Código de espacio</em> o la <em>Llave rápida</em> en las 4 apps para mantener tema, progreso y cuadernos al día.</span>
-                      </div>
-                      <button type="button" class="dir-btn dir-btn-primary dir-btn-sm" data-open-cloud>${Icons.cloud(14)}<span>${configured ? 'Revisar Nube' : 'Activar Nube'}</span></button>
-                    </div>
-                  </div>`
-                : ''
-            }
-          </section>
         </section>
       </main>
 
@@ -976,6 +970,15 @@ function renderApp(): void {
   `;
 
   bindEvents();
+  bindCustomControls(root);
+
+  const modal = root.querySelector<HTMLDialogElement>('#dir-modal');
+  if (modal) {
+    // Solo anima al abrir, no en cada re-render.
+    if (renderedModal !== activeModal) modal.classList.add('is-entering');
+    modal.showModal();
+  }
+  renderedModal = activeModal;
 }
 
 function bindEvents(): void {
@@ -1006,19 +1009,22 @@ function bindEvents(): void {
     activeModal = 'cloud';
     renderApp();
   });
-  root.querySelector('#dir-toggle-eco-tut')?.addEventListener('click', () => {
-    showEcoTutorial = !showEcoTutorial;
-    try {
-      if (typeof sessionStorage !== 'undefined') {
-        sessionStorage.setItem('dir-eco-tut-open', showEcoTutorial ? '1' : '0');
-      }
-    } catch {
-      // ignore storage errors
-    }
-    renderApp();
+  root.querySelector('#dir-tour-btn')?.addEventListener('click', () => {
+    startSpotlightTour(TOUR_STEPS, root, () => root.querySelector<HTMLElement>('#dir-tour-btn')?.focus());
+  });
+  root.querySelectorAll<HTMLAnchorElement>('.dir-tile[data-custom] .dir-tile-open').forEach((a) => {
+    a.addEventListener('click', () => {
+      const link = directoryStore.get().customLinks.find((c) => c.url === a.getAttribute('href'));
+      if (!link) return;
+      const list = recordSharedRecent({
+        app: 'directorio', id: link.id, title: link.title, subtitle: link.subtitle, href: link.url, updatedAt: Date.now(),
+      });
+      if (cloudSync.getConfig().autoSync) void cloudSync.pushScope('shared_recent', list);
+    });
   });
   root.querySelectorAll<HTMLButtonElement>('[data-open-cloud]').forEach((btn) => {
     btn.addEventListener('click', () => {
+      if (!confirmDiscard()) return;
       activeModal = 'cloud';
       renderApp();
     });
@@ -1067,12 +1073,11 @@ function bindEvents(): void {
     const form = root.querySelector('#dir-add-link-form') as HTMLFormElement | null;
     const titleInput = root.querySelector('#dir-new-title') as HTMLInputElement | null;
     const subInput = root.querySelector('#dir-new-sub') as HTMLInputElement | null;
-    const catSelect = root.querySelector('#dir-new-cat') as HTMLSelectElement | null;
     const colorInput = root.querySelector('#dir-new-color') as HTMLInputElement | null;
     const urlInput = root.querySelector('#dir-new-url') as HTMLInputElement | null;
     if (titleInput) titleInput.value = 'Ejercicio en casa';
     if (subInput) subInput.value = 'Rutina externa sin máquinas';
-    if (catSelect) catSelect.value = 'personal';
+    setCustomSelectValue(root, 'dir-new-cat', 'personal');
     if (colorInput) colorInput.value = '#4d6b4a';
     if (form) form.dataset.presetIcon = 'dumbbell';
     if (urlInput) {
@@ -1087,7 +1092,7 @@ function bindEvents(): void {
     const title = (root.querySelector('#dir-new-title') as HTMLInputElement).value;
     const subtitle = (root.querySelector('#dir-new-sub') as HTMLInputElement).value;
     const url = (root.querySelector('#dir-new-url') as HTMLInputElement).value;
-    const category = (root.querySelector('#dir-new-cat') as HTMLSelectElement).value as Exclude<
+    const category = (root.querySelector('#dir-new-cat') as HTMLInputElement).value as Exclude<
       DirectoryCategory,
       'all'
     >;
@@ -1125,23 +1130,48 @@ function bindEvents(): void {
     b.addEventListener('click', () => directoryStore.moveItem(b.dataset.moveDown!, 1));
   });
   root.querySelectorAll<HTMLButtonElement>('[data-del-custom]').forEach((b) => {
-    b.addEventListener('click', () => directoryStore.removeCustomLink(b.dataset.delCustom!));
+    b.addEventListener('click', () => {
+      if (window.confirm('¿Eliminar este acceso del Directorio?')) directoryStore.removeCustomLink(b.dataset.delCustom!);
+    });
   });
 
   // Modals
-  root.querySelectorAll('[data-close-modal]').forEach((btn) => {
+  root.querySelectorAll('[data-close-modal]').forEach((btn) => btn.addEventListener('click', closeModal));
+  const modal = root.querySelector<HTMLDialogElement>('#dir-modal');
+  modal?.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    closeModal();
+  });
+  modal?.addEventListener('click', (e) => {
+    if (e.target === modal) closeModal();
+  });
+  root.querySelectorAll<HTMLButtonElement>('[data-cloud-tab]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      activeModal = 'none';
-      cloudStatusMsg = '';
-      renderApp();
+      cloudTab = btn.dataset.cloudTab as typeof cloudTab;
+      // Sin re-render para no perder lo escrito en Conexión.
+      root.querySelectorAll<HTMLElement>('[data-cloud-panel]').forEach((p) => {
+        p.hidden = p.dataset.cloudPanel !== cloudTab;
+      });
+      root.querySelectorAll<HTMLElement>('[data-cloud-tab]').forEach((t) => {
+        t.classList.toggle('is-active', t === btn);
+        t.setAttribute('aria-selected', String(t === btn));
+      });
     });
   });
-  root.querySelector('#dir-modal-overlay')?.addEventListener('click', (e) => {
-    if ((e.target as HTMLElement).id === 'dir-modal-overlay') {
-      activeModal = 'none';
-      cloudStatusMsg = '';
-      renderApp();
-    }
+  root.querySelector('#dir-import-btn')?.addEventListener('click', () => {
+    root.querySelector<HTMLInputElement>('#dir-import-all')?.click();
+  });
+  root.querySelector<HTMLInputElement>('#dir-prof-name')?.addEventListener('input', (e) => {
+    root.querySelector('#dir-prof-avatar')!.textContent = computeInitials((e.target as HTMLInputElement).value);
+  });
+  root.querySelectorAll<HTMLButtonElement>('[data-set-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      directoryStore.setTheme(btn.dataset.setTheme as 'day' | 'night');
+      root.querySelectorAll<HTMLElement>('[data-set-theme]').forEach((t) => {
+        t.classList.toggle('is-active', t === btn);
+        t.setAttribute('aria-pressed', String(t === btn));
+      });
+    });
   });
 
   root.querySelector('#dir-cloud-form')?.addEventListener('submit', async (e) => {
@@ -1152,8 +1182,7 @@ function bindEvents(): void {
       spaceCode: (root.querySelector('#dir-sb-space') as HTMLInputElement).value,
       autoSync: (root.querySelector('#dir-sb-auto') as HTMLInputElement).checked,
     });
-    cloudStatusMsg = 'Probando conexión con Supabase...';
-    renderApp();
+    setCloudStatus('Probando conexión con Supabase…');
     const res = await cloudSync.testConnection();
     cloudStatusMsg = res.message;
     if (res.ok) {
@@ -1163,12 +1192,13 @@ function bindEvents(): void {
   });
 
   root.querySelector('#dir-sb-sync-now')?.addEventListener('click', async () => {
-    cloudStatusMsg = 'Sincronizando todo con Supabase...';
-    renderApp();
+    if (!cloudSync.isConfigured()) {
+      setCloudStatus('Primero completa URL, Anon Key y código en Conexión.');
+      return;
+    }
+    setCloudStatus('Sincronizando…');
     await syncWithSupabase(true);
-    cloudStatusMsg = cloudSync.lastError
-      ? `Aviso: ${cloudSync.lastError}`
-      : 'Directorio y estado sincronizados correctamente.';
+    cloudStatusMsg = cloudSync.lastError || 'Directorio sincronizado.';
     renderApp();
   });
 
@@ -1195,20 +1225,16 @@ function bindEvents(): void {
     renderApp();
   });
 
-  root.querySelector('#dir-toggle-sql')?.addEventListener('click', () => {
-    showSql = !showSql;
-    renderApp();
-  });
-
+  const downloadSql = () => downloadFile('supabase_setup.sql', SUPABASE_SETUP_SQL, 'text/plain');
+  root.querySelector('#dir-download-sql')?.addEventListener('click', downloadSql);
   root.querySelector('#dir-copy-sql')?.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(SUPABASE_SETUP_SQL);
-      cloudStatusMsg = 'SQL copiado al portapapeles.';
+      setCloudStatus('SQL copiado al portapapeles.');
     } catch {
-      showSql = true;
-      cloudStatusMsg = 'Copia el SQL desde el recuadro inferior.';
+      downloadSql();
+      setCloudStatus('El navegador no permitió copiar: se descargó supabase_setup.sql.');
     }
-    renderApp();
   });
 
   root.querySelector('#dir-export-all')?.addEventListener('click', async () => {
@@ -1229,13 +1255,11 @@ function bindEvents(): void {
           localStorage.getItem('atelier_umbral_snapshot_v1'),
       },
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `ecosistema-respaldo-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadFile(
+      `ecosistema-respaldo-${new Date().toISOString().slice(0, 10)}.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json'
+    );
     cloudStatusMsg = 'Archivo .json completo descargado.';
     renderApp();
   });
@@ -1261,36 +1285,21 @@ function bindEvents(): void {
 
   root.querySelector('#dir-profile-form')?.addEventListener('submit', (e) => {
     e.preventDefault();
-    directoryStore.updateIdentity({
-      userName: (root.querySelector('#dir-prof-name') as HTMLInputElement).value,
-      userSubtitle: (root.querySelector('#dir-prof-sub') as HTMLInputElement).value,
-      userInitials: (root.querySelector('#dir-prof-init') as HTMLInputElement).value,
-      ecosystemTitle: (root.querySelector('#dir-prof-title') as HTMLInputElement).value,
-      ecosystemSubtitle: (root.querySelector('#dir-prof-subtitle') as HTMLInputElement).value,
-      atelierUrl: (root.querySelector('#dir-prof-atelier') as HTMLInputElement).value,
-      unumbralUrl: (root.querySelector('#dir-prof-unumbral') as HTMLInputElement).value,
-      arenaUrl: (root.querySelector('#dir-prof-arena') as HTMLInputElement).value,
-    });
+    const userName = (root.querySelector('#dir-prof-name') as HTMLInputElement).value;
     activeModal = 'none';
-    renderApp();
+    directoryStore.updateIdentity({ userName });
   });
 
   root.querySelector('#dir-reset-layout')?.addEventListener('click', () => {
-    directoryStore.resetLayout();
+    if (!window.confirm('¿Restaurar el orden original? Se quitan fijados y ocultos.')) return;
     activeModal = 'none';
-    renderApp();
+    directoryStore.resetLayout();
   });
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && activeModal !== 'none') {
-    activeModal = 'none';
-    cloudStatusMsg = '';
-    renderApp();
-    return;
-  }
   const activeTag = (document.activeElement?.tagName ?? '').toLowerCase();
-  const isTyping = activeTag === 'input' || activeTag === 'textarea' || activeTag === 'select';
+  const isTyping = activeTag === 'input' || activeTag === 'textarea';
   if (((e.key === '/' && !isTyping) || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k')) && activeModal === 'none') {
     e.preventDefault();
     (root.querySelector('#dir-search') as HTMLInputElement | null)?.focus();
@@ -1300,19 +1309,12 @@ window.addEventListener('keydown', (e) => {
 directoryStore.subscribe(() => renderApp());
 cloudSync.onStatusChange(() => {
   const pill = root.querySelector('#dir-open-cloud span');
-  if (pill) {
-    const cfg = cloudSync.getConfig();
-    pill.textContent = cloudSync.isConfigured()
-      ? cloudSync.lastError
-        ? 'Nube con aviso'
-        : `Supabase · ${cfg.spaceCode}`
-      : 'Conectar Supabase';
-  }
+  if (pill) pill.textContent = cloudPillLabel();
 });
 
 directoryStore.applyIncomingEcoTheme();
 window.addEventListener('storage', (e) => {
-  if (e.key === 'umbral-theme' || e.key === DAILY_ROUTE_STORAGE_KEY) {
+  if (e.key === 'umbral-theme' || e.key === DAILY_ROUTE_STORAGE_KEY || e.key === SHARED_RECENT_KEY) {
     renderApp();
   }
 });
@@ -1324,6 +1326,15 @@ document.addEventListener('visibilitychange', () => {
 
 renderApp();
 void syncWithSupabase(false);
+
+try {
+  if (!localStorage.getItem(TOUR_SEEN_KEY)) {
+    localStorage.setItem(TOUR_SEEN_KEY, '1');
+    startSpotlightTour(TOUR_STEPS, root);
+  }
+} catch {
+  // Sin almacenamiento no se abre solo; queda el botón "?".
+}
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   window.addEventListener('load', () => {

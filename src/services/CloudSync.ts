@@ -15,6 +15,25 @@ export interface RemoteScopeRow<T = unknown> {
 }
 
 const CONFIG_KEY = 'atelier_cloud_sync_v1';
+const TIMEOUT_MS = 6000;
+
+export const OFFLINE_MESSAGE =
+  'Modo local activo · No se pudo conectar con Supabase (tu proyecto puede estar pausado o sin conexión).';
+
+export function classifyCloudError(err: unknown): {
+  kind: 'paused_or_offline' | 'auth' | 'schema' | 'unknown';
+  message: string;
+} {
+  const status = typeof err === 'number' ? err : 0;
+  if (status === 401 || status === 403) {
+    return { kind: 'auth', message: 'Supabase rechazó la Anon Key. Cópiala de nuevo desde tu proyecto.' };
+  }
+  if (status === 400 || status === 404) {
+    return { kind: 'schema', message: 'Falta ejecutar el SQL en Supabase (pestaña SQL de esta ventana).' };
+  }
+  if (!status || status >= 500) return { kind: 'paused_or_offline', message: OFFLINE_MESSAGE };
+  return { kind: 'unknown', message: `Supabase respondió con un error (${status}). Tus datos siguen en este equipo.` };
+}
 
 export const SUPABASE_SETUP_SQL = `-- =====================================================================
 -- Ecosistema Atelier (Directorio + Atelier Diario + UNUmbral + OMNI ARENA)
@@ -190,6 +209,20 @@ class DirectorioCloudSync {
     this.listeners.forEach((fn) => fn());
   }
 
+  private fail(err: unknown): string {
+    this.lastError = classifyCloudError(err).message;
+    this.notify();
+    return this.lastError;
+  }
+
+  private request(url: string, init: RequestInit = {}): Promise<Response> {
+    return fetch(url, {
+      ...init,
+      headers: { ...this.headers(), ...(init.headers as Record<string, string>) },
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+  }
+
   private headers(): Record<string, string> {
     return {
       'Content-Type': 'application/json',
@@ -204,20 +237,8 @@ class DirectorioCloudSync {
     }
     try {
       const url = `${this.config.supabaseUrl}/rest/v1/ecosystem_state?select=scope&limit=1`;
-      const res = await fetch(url, { headers: this.headers() });
-      if (res.status === 404 || res.status === 400) {
-        this.lastError = 'Falta ejecutar supabase_setup.sql';
-        this.notify();
-        return {
-          ok: false,
-          message: 'Falta ejecutar el SQL actualizado en Supabase (no existe la tabla ecosystem_state).',
-        };
-      }
-      if (!res.ok) {
-        this.lastError = `HTTP ${res.status}`;
-        this.notify();
-        return { ok: false, message: `Error de conexión (${res.status}). Verifica URL y Anon Key.` };
-      }
+      const res = await this.request(url);
+      if (!res.ok) return { ok: false, message: this.fail(res.status) };
       this.lastError = '';
       this.lastSyncedAt = Date.now();
       this.notify();
@@ -225,10 +246,8 @@ class DirectorioCloudSync {
         ok: true,
         message: `Conexión verificada en el espacio «${this.config.spaceCode}».`,
       };
-    } catch {
-      this.lastError = 'Sin red';
-      this.notify();
-      return { ok: false, message: 'No se pudo conectar con Supabase.' };
+    } catch (err) {
+      return { ok: false, message: this.fail(err) };
     }
   }
 
@@ -236,12 +255,11 @@ class DirectorioCloudSync {
     if (!this.isConfigured()) return false;
     const ts = updatedAt || Date.now();
     try {
-      const res = await fetch(
+      const res = await this.request(
         `${this.config.supabaseUrl}/rest/v1/ecosystem_state?on_conflict=space_code,scope`,
         {
           method: 'POST',
           headers: {
-            ...this.headers(),
             Prefer: 'resolution=merge-duplicates,return=minimal',
           },
           body: JSON.stringify({
@@ -253,17 +271,15 @@ class DirectorioCloudSync {
         }
       );
       if (!res.ok) {
-        this.lastError = `HTTP ${res.status}`;
-        this.notify();
+        this.fail(res.status);
         return false;
       }
       this.lastSyncedAt = Date.now();
       this.lastError = '';
       this.notify();
       return true;
-    } catch {
-      this.lastError = 'Sin red';
-      this.notify();
+    } catch (err) {
+      this.fail(err);
       return false;
     }
   }
@@ -274,8 +290,11 @@ class DirectorioCloudSync {
       const url = `${this.config.supabaseUrl}/rest/v1/ecosystem_state?space_code=eq.${encodeURIComponent(
         this.config.spaceCode
       )}&select=space_code,scope,payload,updated_at`;
-      const res = await fetch(url, { headers: this.headers() });
-      if (!res.ok) return {};
+      const res = await this.request(url);
+      if (!res.ok) {
+        this.fail(res.status);
+        return {};
+      }
       const rows = (await res.json()) as RemoteScopeRow[];
       const map: Partial<Record<EcosystemScope, RemoteScopeRow>> = {};
       rows.forEach((row) => {
@@ -285,7 +304,8 @@ class DirectorioCloudSync {
       this.lastError = '';
       this.notify();
       return map;
-    } catch {
+    } catch (err) {
+      this.fail(err);
       return {};
     }
   }
@@ -296,7 +316,7 @@ class DirectorioCloudSync {
       const url = `${this.config.supabaseUrl}/rest/v1/atelier_documents?space_code=eq.${encodeURIComponent(
         this.config.spaceCode
       )}&select=id`;
-      const res = await fetch(url, { headers: this.headers() });
+      const res = await this.request(url);
       if (!res.ok) return null;
       const rows = (await res.json()) as { id: string }[];
       return Array.isArray(rows) ? rows.length : null;
@@ -311,7 +331,7 @@ class DirectorioCloudSync {
       const url = `${this.config.supabaseUrl}/rest/v1/atelier_documents?space_code=eq.${encodeURIComponent(
         this.config.spaceCode
       )}&select=*`;
-      const res = await fetch(url, { headers: this.headers() });
+      const res = await this.request(url);
       if (!res.ok) return [];
       const rows = (await res.json()) as unknown[];
       return Array.isArray(rows) ? rows : [];

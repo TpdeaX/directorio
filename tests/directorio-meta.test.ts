@@ -10,7 +10,13 @@ import {
   readDailyRouteDone,
   resolveEcosystemAppUrl,
   toggleDailyRouteStep,
+  computeInitials,
 } from '../src/state/DirectoryStore.ts';
+import { classifyCloudError } from '../src/services/CloudSync.ts';
+import { mergeSharedRecents, recordSharedRecent, readSharedRecents } from '../src/services/SharedRecent.ts';
+import { renderCustomSelect } from '../src/ui/CustomControls.ts';
+import { findStep } from '../src/ui/SpotlightTour.ts';
+import { readFileSync } from 'node:fs';
 import { Icons } from '../src/icons.ts';
 
 function installWindowMock(href = 'http://localhost:5178/') {
@@ -211,4 +217,62 @@ test('buildDailyRoutePlan creates a 15-min 3-step sequence tailored to time, hab
   } finally {
     cleanup();
   }
+});
+
+const entry = (id: string, updatedAt: number, href = 'https://example.test/') => ({
+  app: 'atelier' as const,
+  id,
+  title: id,
+  subtitle: '',
+  href,
+  updatedAt,
+});
+
+test('mergeSharedRecents deduplica por app:id, ordena, limita a 12 y tolera basura', () => {
+  const many = Array.from({ length: 20 }, (_, i) => entry(`m${i}`, i));
+  const merged = mergeSharedRecents([entry('drawing', 100), ...many], [entry('drawing', 500)]);
+  assert.equal(merged.length, 12);
+  assert.deepEqual([merged[0].id, merged[0].updatedAt], ['drawing', 500]);
+  assert.equal(merged.filter((e) => e.id === 'drawing').length, 1);
+  assert.deepEqual(mergeSharedRecents('no-es-lista', null), []);
+  assert.deepEqual(mergeSharedRecents([entry('x', 1, 'javascript:alert(1)'), null], []), []);
+
+  const cleanup = installWindowMock();
+  try {
+    localStorage.setItem('omni_shared_recent_v1', '{corrupto');
+    assert.deepEqual(readSharedRecents(), []);
+    recordSharedRecent(entry('studio', 9));
+    assert.equal(buildCompanionSummary().sharedRecent[0].title, 'studio');
+  } finally {
+    cleanup();
+  }
+});
+
+test('classifyCloudError nunca expone el error técnico crudo', () => {
+  const offline = classifyCloudError(new TypeError('Failed to fetch'));
+  assert.equal(offline.kind, 'paused_or_offline');
+  assert.match(offline.message, /^Modo local activo/);
+  assert.doesNotMatch(offline.message, /TypeError|Failed to fetch/);
+  assert.equal(classifyCloudError(401).kind, 'auth');
+  assert.equal(classifyCloudError(404).kind, 'schema');
+  assert.equal(classifyCloudError(503).kind, 'paused_or_offline');
+});
+
+test('controles universales: sin <select> nativo e iniciales automáticas', () => {
+  const html = renderCustomSelect({ id: 'c', value: 'b', ariaLabel: 'Cat', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }] });
+  assert.ok(html.includes('value="b"'));
+  for (const file of ['../src/main.ts', '../src/ui/CustomControls.ts']) {
+    const src = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.doesNotMatch(src, /<select[\s>]|type=["']date["']/);
+  }
+  assert.equal(computeInitials('Ana Torres'), 'AT');
+});
+
+test('findStep salta pasos cuyo elemento no existe', () => {
+  const steps = ['#a', '#b', '#c'].map((selector) => ({ selector, title: '', body: '' }));
+  const exists = (s: string) => s !== '#b';
+  assert.equal(findStep(steps, 0, 1, exists), 0);
+  assert.equal(findStep(steps, 1, 1, exists), 2);
+  assert.equal(findStep(steps, 1, -1, exists), 0);
+  assert.equal(findStep(steps, 3, 1, exists), -1);
 });
