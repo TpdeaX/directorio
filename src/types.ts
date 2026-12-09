@@ -8,7 +8,8 @@ export type EcosystemScope =
   | 'directory_config'
   | 'atelier_profile'
   | 'unumbral_backup'
-  | 'arena_profile';
+  | 'arena_profile'
+  | 'shared_recent';
 
 export interface ArenaCatalogMeta {
   version: number;
@@ -99,7 +100,7 @@ export interface CompanionSummary {
     timeLabel: string;
     href: string;
   } | null;
-  atelierRecent: { label: string; timeLabel: string; href: string }[];
+  sharedRecent: { app: EcoAppId; title: string; subtitle: string; timeLabel: string; href: string }[];
   pendingItems: CompanionActionItem[];
   recommendedItems: CompanionActionItem[];
   docsCount: number;

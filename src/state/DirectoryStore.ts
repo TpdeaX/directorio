@@ -14,6 +14,8 @@ import type {
   ThemeMode,
 } from '../types.ts';
 
+import { mergeSharedRecents, readSharedRecents, type SharedRecentEntry } from '../services/SharedRecent.ts';
+
 const STORAGE_KEY = 'atelier_directory_config_v1';
 const THEME_KEY = 'umbral-theme';
 const ARENA_META_KEY = 'omni_arena_catalog_meta_v1';
@@ -90,7 +92,7 @@ function isPrivateIp(host: string): boolean {
   return /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host);
 }
 
-function computeInitials(name: string): string {
+export function computeInitials(name: string): string {
   const parts = name
     .trim()
     .split(/\s+/)
@@ -529,7 +531,7 @@ export function buildCompanionSummary(
     atelierTodayHabits: {},
     atelierStreak: 0,
     atelierResume: null,
-    atelierRecent: [],
+    sharedRecent: [],
     pendingItems: [],
     recommendedItems: [],
     docsCount: remoteDocsCount ?? 0,
@@ -548,6 +550,8 @@ export function buildCompanionSummary(
     arenaNeuroDailyDone: false,
     arenaUpdatedAt: 0,
   };
+
+  let atelierRecents: SharedRecentEntry[] = [];
 
   try {
     const today = todayStamp();
@@ -637,10 +641,13 @@ export function buildCompanionSummary(
       }
 
       if (Array.isArray(act?.recent)) {
-        summary.atelierRecent = act.recent.slice(0, 4).map((r) => ({
-          label: (r.label || r.moduleId).split('·')[0].trim(),
-          timeLabel: formatRelativeEs(r.at),
+        atelierRecents = act.recent.map((r) => ({
+          app: 'atelier' as const,
+          id: r.moduleId,
+          title: (r.label || r.moduleId).split('·')[0].trim(),
+          subtitle: r.detail || '',
           href: resolveEcosystemAppUrl('atelier', r.moduleId),
+          updatedAt: r.at,
         }));
       }
 
@@ -942,6 +949,19 @@ export function buildCompanionSummary(
   } catch {
     // Ignore storage/parse errors
   }
+
+  // Contrato compartido (local + nube) más la actividad que Atelier ya guardaba.
+  summary.sharedRecent = mergeSharedRecents(
+    mergeSharedRecents(readSharedRecents(), remoteScopes?.shared_recent?.payload),
+    atelierRecents,
+    6
+  ).map((r) => ({
+    app: r.app,
+    title: r.title,
+    subtitle: r.subtitle,
+    timeLabel: formatRelativeEs(r.updatedAt),
+    href: r.href,
+  }));
 
   return summary;
 }
