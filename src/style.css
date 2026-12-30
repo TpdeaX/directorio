@@ -1240,6 +1240,13 @@ svg {
   gap: 12px;
 }
 
+/* La entrada con usuario es otro bloque: que no parezca parte de la llave rápida. */
+.dir-form + .dir-form[data-cloud-panel] {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--isom-border);
+}
+
 .dir-form label {
   display: flex;
   flex-direction: column;
