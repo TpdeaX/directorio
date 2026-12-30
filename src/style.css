@@ -1250,7 +1250,9 @@ svg {
 }
 
 .dir-form input[type='text'],
-.dir-form input[type='url'] {
+.dir-form input[type='url'],
+.dir-form input[type='email'],
+.dir-form input[type='password'] {
   min-height: 38px;
   padding: 6px 11px;
   border-radius: var(--radius-sm);

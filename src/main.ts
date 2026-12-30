@@ -1,3 +1,4 @@
+import { getSession, signIn, signOut } from './services/cloudSession.ts';
 import './style.css';
 import { Icons } from './icons';
 import { cloudSync, SUPABASE_SETUP_SQL } from './services/CloudSync';
@@ -373,11 +374,12 @@ function renderCloudModal(): string {
             <button type="button" class="dir-btn dir-btn-sm" id="dir-sb-paste-token">Pegar llave rápida</button>
           </div>
         </form>
+        ${renderCloudSession()}
         <div data-cloud-panel="backup" ${cloudTab === 'backup' ? '' : 'hidden'}>
           <p class="dir-empty">El .json guarda la configuración del Directorio y los datos de las apps en este navegador. Al importar se restaura la configuración del Directorio.</p>
         </div>
         <div data-cloud-panel="sql" ${cloudTab === 'sql' ? '' : 'hidden'}>
-          <p class="dir-empty">Solo la primera vez: copia el script, pégalo en Supabase → SQL Editor y pulsa Run. Crea las tablas del ecosistema.</p>
+          <p class="dir-empty">Primero crea tu usuario en Supabase (Authentication → Users) e inicia sesión aquí. Después pega el script en SQL Editor y pulsa Run: solo ese usuario podrá leer o escribir.</p>
           <div class="dir-form-actions">
             <button type="button" class="dir-btn" id="dir-copy-sql">Copiar SQL completo</button>
             <button type="button" class="dir-btn" id="dir-download-sql">${Icons.download(14)}<span>Descargar .sql</span></button>
@@ -394,6 +396,25 @@ function renderCloudModal(): string {
       </div>
     </dialog>
   `;
+}
+
+function renderCloudSession(): string {
+  if (!cloudSync.isConfigured()) return '';
+  const current = getSession(cloudSync.getConfig().supabaseUrl);
+  const hidden = cloudTab === 'conn' ? '' : 'hidden';
+  if (current) {
+    return `<div class="dir-form" data-cloud-panel="conn" ${hidden}>
+      <p class="dir-empty">Sesión iniciada como <strong>${esc(current.email)}</strong></p>
+      <div class="dir-form-actions"><button type="button" class="dir-btn dir-btn-sm" id="dir-logout">Cerrar sesión</button></div>
+    </div>`;
+  }
+  return `<form class="dir-form" id="dir-login-form" data-cloud-panel="conn" ${hidden}>
+    <label><span>Correo de tu usuario en Supabase</span>
+      <input type="email" name="email" required autocomplete="username" placeholder="Ej.: tu@correo.com" /></label>
+    <label><span>Contraseña</span>
+      <input type="password" name="password" required autocomplete="current-password" placeholder="La que pusiste en Supabase" /></label>
+    <div class="dir-form-actions"><button type="submit" class="dir-btn dir-btn-sm">Iniciar sesión</button></div>
+  </form>`;
 }
 
 function renderProfileModal(): string {
@@ -460,7 +481,7 @@ function downloadFile(name: string, content: string, type: string): void {
   URL.revokeObjectURL(url);
 }
 
-async function syncWithSupabase(pushLocalFirst = false): Promise<void> {
+async function syncWithSupabase(pushLocalFirst = false, preferCloud = false): Promise<void> {
   if (!cloudSync.isConfigured()) return;
   if (pushLocalFirst) {
     await directoryStore.pushNow();
@@ -480,7 +501,7 @@ async function syncWithSupabase(pushLocalFirst = false): Promise<void> {
   if (docsCount !== null) remoteDocsCount = docsCount;
   const remoteDir = scopes.directory_config?.payload as Parameters<typeof directoryStore.applyRemote>[0];
   if (remoteDir) {
-    directoryStore.applyRemote(remoteDir);
+    directoryStore.applyRemote(remoteDir, preferCloud);
   }
   directoryStore.setTheme(directoryStore.getTheme());
   renderApp();
@@ -1191,6 +1212,25 @@ function bindEvents(): void {
     renderApp();
   });
 
+  root.querySelector<HTMLFormElement>('#dir-login-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget as HTMLFormElement);
+    setCloudStatus('Iniciando sesión…');
+    const res = await signIn(cloudSync.getConfig(), String(data.get('email')), String(data.get('password')));
+    // Con la contraseña mala no se repinta: se perdería lo escrito.
+    if (!res.ok) return setCloudStatus(res.message);
+    cloudStatusMsg = res.message;
+    await syncWithSupabase(false, window.confirm('¿Usar en este equipo lo que hay en la nube?\n\nAceptar: reemplaza lo de aquí.\nCancelar: gana lo más reciente y lo de aquí puede subir encima.'));
+    renderApp();
+  });
+
+  root.querySelector('#dir-logout')?.addEventListener('click', () => {
+    if (!window.confirm('¿Cerrar sesión? Dejará de sincronizar hasta que vuelvas a entrar, también en tus otras apps web de este navegador.')) return;
+    signOut(cloudSync.getConfig());
+    cloudStatusMsg = 'Sesión cerrada.';
+    renderApp();
+  });
+
   root.querySelector('#dir-sb-sync-now')?.addEventListener('click', async () => {
     if (!cloudSync.isConfigured()) {
       setCloudStatus('Primero completa URL, Anon Key y código en Conexión.');
@@ -1314,12 +1354,13 @@ cloudSync.onStatusChange(() => {
 
 directoryStore.applyIncomingEcoTheme();
 window.addEventListener('storage', (e) => {
-  if (e.key === 'umbral-theme' || e.key === DAILY_ROUTE_STORAGE_KEY || e.key === SHARED_RECENT_KEY) {
+  if (activeModal !== 'cloud' && (e.key === 'umbral-theme' || e.key === DAILY_ROUTE_STORAGE_KEY || e.key === SHARED_RECENT_KEY)) {
     renderApp();
   }
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
+  // Con la nube abierta no se repinta: al volver de copiar la contraseña se perdería lo escrito.
+  if (!document.hidden && activeModal !== 'cloud') {
     renderApp();
   }
 });

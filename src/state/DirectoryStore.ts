@@ -168,7 +168,8 @@ class DirectoryStore {
   }
 
   private save(syncCloud = true): void {
-    this.config.updatedAt = Date.now();
+    // Lo que no se sube (p. ej. la categoría abierta) no debe ganarle a la nube por fecha.
+    if (syncCloud) this.config.updatedAt = Date.now();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
     } catch {
@@ -252,10 +253,10 @@ class DirectoryStore {
     return () => this.listeners.delete(fn);
   }
 
-  public applyRemote(remote: Partial<DirectoryConfig> | null | undefined): boolean {
+  public applyRemote(remote: Partial<DirectoryConfig> | null | undefined, force = false): boolean {
     if (!remote) return false;
     const incoming = normalizeConfig(remote);
-    if (incoming.updatedAt > this.config.updatedAt) {
+    if (force || incoming.updatedAt > this.config.updatedAt) {
       this.config = incoming;
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
