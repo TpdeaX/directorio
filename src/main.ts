@@ -481,11 +481,8 @@ function downloadFile(name: string, content: string, type: string): void {
   URL.revokeObjectURL(url);
 }
 
-async function syncWithSupabase(pushLocalFirst = false, preferCloud = false): Promise<void> {
+async function syncWithSupabase(push = false, preferCloud = false): Promise<void> {
   if (!cloudSync.isConfigured()) return;
-  if (pushLocalFirst) {
-    await directoryStore.pushNow();
-  }
   const [scopes, docsCount] = await Promise.all([
     cloudSync.pullAllScopes(),
     cloudSync.pullDocsCount(),
@@ -503,6 +500,8 @@ async function syncWithSupabase(pushLocalFirst = false, preferCloud = false): Pr
   if (remoteDir) {
     directoryStore.applyRemote(remoteDir, preferCloud);
   }
+  // Se sube después de descargar: un equipo nuevo pisaría la nube con lo de fábrica.
+  if (push && !cloudSync.lastError) await directoryStore.pushNow();
   directoryStore.setTheme(directoryStore.getTheme());
   renderApp();
 }
