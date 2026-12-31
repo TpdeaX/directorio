@@ -64,11 +64,11 @@ test('DEFAULT_DIRECTORY_ORDER includes mod-drawing right after mod-calligraphy',
   assert.equal(drawingIdx, calliIdx + 1, 'mod-drawing should appear right after mod-calligraphy');
 });
 
-test('readArenaCatalogMeta fallback returns total 40 and academies 22', () => {
+test('readArenaCatalogMeta fallback returns total 53 and academies 22', () => {
   const cleanup = installWindowMock();
   try {
     const meta = readArenaCatalogMeta();
-    assert.equal(meta.total, 40);
+    assert.equal(meta.total, 53);
     assert.equal(meta.academies, 22);
     assert.equal(meta.dexterity2d, 13);
     assert.equal(meta.action3d, 5);
@@ -77,11 +77,11 @@ test('readArenaCatalogMeta fallback returns total 40 and academies 22', () => {
   }
 });
 
-test('buildCompanionSummary defaults atelierTotalModules to 10', () => {
+test('buildCompanionSummary defaults atelierTotalModules to 17', () => {
   const cleanup = installWindowMock();
   try {
     const summary = buildCompanionSummary();
-    assert.equal(summary.atelierTotalModules, 10);
+    assert.equal(summary.atelierTotalModules, 17);
   } finally {
     cleanup();
   }
@@ -161,7 +161,7 @@ test('buildCompanionSummary parses NeuroScore from direct neuroScore and neuro.p
           ratings: { memory: 700 },
           neuro: {
             pillars: { memory: 720, attention: 760, logic: 740, speed: 700 },
-            dailyCompletedDate: todayStr,
+            dailyPlan: { day: todayStr, steps: [{ completed: true }] },
           },
           updatedAt: 2000,
         },
@@ -201,17 +201,19 @@ test('buildDailyRoutePlan creates a 15-min 3-step sequence tailored to time, hab
     assert.deepEqual(readDailyRouteDone('2026-11-25'), []);
 
     // Morning with vitality & reader already done -> Step 1 Brújula, Step 3 Creatividad
+    // Los pasos quedan fijos durante el día: la mañana se prueba en otro día.
+    toggleDailyRouteStep('step-direction', '2026-11-26');
     baseSummary.atelierTodayHabits = { vitality: true, reader: true };
-    const morningPlan = buildDailyRoutePlan(baseSummary, { hour: 8, day: '2026-11-24' });
+    const morningPlan = buildDailyRoutePlan(baseSummary, { hour: 8, day: '2026-11-26' });
     assert.ok(morningPlan.steps[0].href.includes('#compass'));
     assert.ok(morningPlan.steps[2].href.includes('#mindset'));
     assert.equal(morningPlan.completedCount, 1);
     assert.equal(morningPlan.nextStep?.id, 'step-neuro');
 
     // Complete remaining steps -> 3/3 and nextStep is null
-    toggleDailyRouteStep('step-neuro', '2026-11-24');
-    toggleDailyRouteStep('step-body-skill', '2026-11-24');
-    const donePlan = buildDailyRoutePlan(baseSummary, { hour: 8, day: '2026-11-24' });
+    toggleDailyRouteStep('step-neuro', '2026-11-26');
+    toggleDailyRouteStep('step-body-skill', '2026-11-26');
+    const donePlan = buildDailyRoutePlan(baseSummary, { hour: 8, day: '2026-11-26' });
     assert.equal(donePlan.completedCount, 3);
     assert.equal(donePlan.nextStep, null);
   } finally {

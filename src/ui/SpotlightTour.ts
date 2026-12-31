@@ -20,6 +20,10 @@ export function findStep(
 
 let closeActive: (() => void) | null = null;
 
+export function closeSpotlightTour(): void {
+  closeActive?.();
+}
+
 export function startSpotlightTour(steps: TourStep[], app: HTMLElement, onClose?: () => void): void {
   closeActive?.();
   const exists = (s: string) => Boolean(document.querySelector<HTMLElement>(s)?.getClientRects().length);

@@ -1,4 +1,6 @@
 // Contrato compartido del ecosistema: localStorage (mismo origen) + Supabase scope 'shared_recent'.
+import { portableUrl } from './safeUrl.ts';
+
 export const SHARED_RECENT_KEY = 'omni_shared_recent_v1';
 
 export interface SharedRecentEntry {
@@ -22,16 +24,15 @@ function sanitize(raw: unknown): SharedRecentEntry[] {
         APPS.includes(e.app) &&
         typeof e.id === 'string' &&
         typeof e.title === 'string' &&
-        typeof e.href === 'string' &&
-        // El dato puede venir de la nube: nada de javascript: en un href.
-        !/^\s*(javascript|data|vbscript):/i.test(e.href)
+        // El dato puede venir de la nube: lista blanca de enlaces y nada de localhost.
+        portableUrl(e.href) !== ''
     )
     .map((e) => ({
       app: e.app,
       id: e.id,
       title: e.title,
       subtitle: String(e.subtitle ?? ''),
-      href: e.href,
+      href: portableUrl(e.href),
       updatedAt: Number(e.updatedAt) || 0,
     }));
 }
