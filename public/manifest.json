@@ -1,23 +1,39 @@
 {
+  "id": "/directorio/",
   "name": "Directorio del Ecosistema",
   "short_name": "Directorio",
-  "description": "Portal unificado para Atelier Diario, UNUmbral y OMNI ARENA sincronizado con Supabase.",
+  "description": "Portal unificado para Atelier Diario, UNUmbral y OMNI ARENA, con sincronización opcional.",
+  "lang": "es",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "orientation": "any",
   "background_color": "#FAFBF8",
   "theme_color": "#FAFBF8",
-  "lang": "es",
   "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
     {
       "src": "icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

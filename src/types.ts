@@ -30,6 +30,9 @@ export interface CustomDirectoryLink {
   iconKey: 'book' | 'graduation' | 'gamepad' | 'link' | 'star' | 'bulb' | 'dumbbell';
 }
 
+/** Por día y paso: marca de tiempo positiva = hecho, negativa = desmarcado. Gana la más reciente. */
+export type RouteLog = Record<string, Partial<Record<DailyRouteStepId, number>>>;
+
 export interface DirectoryConfig {
   userName: string;
   userSubtitle: string;
@@ -46,6 +49,8 @@ export interface DirectoryConfig {
     unumbral: string;
     arena: string;
   };
+  deletedLinkIds: string[];
+  routeLog: RouteLog;
   updatedAt: number;
 }
 
@@ -71,11 +76,21 @@ export interface DailyRouteStep {
   cta: string;
   accent: string;
   done: boolean;
+  /** La app de destino registró actividad hoy. */
+  auto: boolean;
+}
+
+/** Pasos fijados al empezar el día. */
+export interface DailyRoutePick {
+  hour: number;
+  direction: 'unumbral' | 'compass';
+  skill: 'vitality' | 'reader' | 'mindset' | 'guides';
 }
 
 export interface DailyRouteState {
   day: string;
   doneIds: DailyRouteStepId[];
+  pick?: DailyRoutePick;
 }
 
 export interface DailyRoutePlan {
@@ -110,6 +125,8 @@ export interface CompanionSummary {
   unumbralTodayClasses: number;
   unumbralCycles: number;
   unumbralUpdatedAt: number;
+  unumbralActiveToday: boolean;
+  agenda: string[];
   arenaHasData: boolean;
   arenaRank: string;
   arenaOverall: number;

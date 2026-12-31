@@ -3,6 +3,7 @@ import type {
   ArenaCatalogMeta,
   CompanionSummary,
   CustomDirectoryLink,
+  DailyRoutePick,
   DailyRoutePlan,
   DailyRouteState,
   DailyRouteStep,
@@ -11,8 +12,11 @@ import type {
   DirectoryConfig,
   EcoAppId,
   EcosystemScope,
+  RouteLog,
   ThemeMode,
 } from '../types.ts';
+import { buildAgenda, type UmbralData } from './agenda.ts';
+import { safeUrl } from '../services/safeUrl.ts';
 
 import { mergeSharedRecents, readSharedRecents, type SharedRecentEntry } from '../services/SharedRecent.ts';
 
@@ -20,10 +24,18 @@ const STORAGE_KEY = 'atelier_directory_config_v1';
 const THEME_KEY = 'umbral-theme';
 const ARENA_META_KEY = 'omni_arena_catalog_meta_v1';
 export const DAILY_ROUTE_STORAGE_KEY = 'dir_daily_route_done_v1';
+export const DIRECTORY_STORAGE_KEY = STORAGE_KEY;
+/** Con qué proyecto y espacio ya se juntó este equipo alguna vez. */
+const SYNCED_KEY = 'dir_cloud_synced_v1';
+const BACKUP_KEY = 'dir_config_backup_v1';
+const DOCS_CACHE_KEY = 'dir_docs_count_v1';
+const DEFAULT_NAME = 'Mi perfil';
+const DEFAULT_INITIALS = 'MP';
+const ROUTE_HISTORY_DAYS = 90;
 
 const DEFAULT_ARENA_META: ArenaCatalogMeta = {
   version: 1,
-  total: 40,
+  total: 53,
   academies: 22,
   dexterity2d: 13,
   action3d: 5,
@@ -67,8 +79,7 @@ export const DEFAULT_DIRECTORY_ORDER = [
   'app-arena',
 ];
 
-function todayStamp(): string {
-  const d = new Date();
+function todayStamp(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
@@ -97,16 +108,16 @@ export function computeInitials(name: string): string {
     .trim()
     .split(/\s+/)
     .filter(Boolean);
-  if (parts.length === 0) return 'JM';
+  if (parts.length === 0) return DEFAULT_INITIALS;
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
 }
 
 export function defaultDirectoryConfig(): DirectoryConfig {
   return {
-    userName: 'Joseph Marquina',
+    userName: DEFAULT_NAME,
     userSubtitle: 'Sede Personal · Ecosistema',
-    userInitials: 'JM',
+    userInitials: DEFAULT_INITIALS,
     ecosystemTitle: 'Directorio del Ecosistema',
     ecosystemSubtitle: 'Portal Central · Atelier Diario, UNUmbral y OMNI ARENA',
     activeCategory: 'all',
@@ -119,33 +130,134 @@ export function defaultDirectoryConfig(): DirectoryConfig {
       unumbral: '',
       arena: '',
     },
+    deletedLinkIds: [],
+    routeLog: {},
     updatedAt: 0,
   };
+}
+
+const CATEGORIES: DirectoryCategory[] = ['all', 'atelier', 'universidad', 'entrenamiento', 'personal'];
+const unique = (list: string[]) => [...new Set(list)];
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []);
+const text = (value: unknown, fallback: string) => (typeof value === 'string' && value.trim()) || fallback;
+
+/** Todo lo que llega de fuera (nube, .json) se vuelve a validar: enlaces, ids, categoría y color. */
+function normalizeLinks(raw: unknown): CustomDirectoryLink[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((c: Partial<CustomDirectoryLink> | null): CustomDirectoryLink[] => {
+    const url = safeUrl(c?.url);
+    if (!c || !url || typeof c.id !== 'string' || !/^[\w-]+$/.test(c.id)) return [];
+    const category = CATEGORIES.includes(c.category as DirectoryCategory) ? (c.category as DirectoryCategory) : 'all';
+    return [
+      {
+        id: c.id,
+        title: text(c.title, 'Acceso'),
+        subtitle: text(c.subtitle, 'Acceso personalizado'),
+        url,
+        category: category === 'all' ? 'personal' : category,
+        accent: /^#[0-9a-f]{6}$/i.test(c.accent ?? '') ? c.accent! : '#7b2cbf',
+        iconKey: typeof c.iconKey === 'string' ? c.iconKey : 'link',
+      },
+    ];
+  });
+}
+
+export function mergeRouteLogs(a: unknown, b: unknown): RouteLog {
+  const out: RouteLog = {};
+  for (const log of [a, b]) {
+    if (!log || typeof log !== 'object') continue;
+    for (const [day, steps] of Object.entries(log as Record<string, unknown>)) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !steps || typeof steps !== 'object') continue;
+      for (const id of VALID_ROUTE_STEP_IDS) {
+        const at = Number((steps as Record<string, unknown>)[id]) || 0;
+        if (at && Math.abs(at) > Math.abs(out[day]?.[id] ?? 0)) (out[day] ??= {})[id] = at;
+      }
+    }
+  }
+  return Object.fromEntries(Object.entries(out).sort().slice(-ROUTE_HISTORY_DAYS));
 }
 
 export function normalizeConfig(raw: Partial<DirectoryConfig> | null | undefined): DirectoryConfig {
   const base = defaultDirectoryConfig();
   if (!raw || typeof raw !== 'object') return base;
-  const userName = (raw.userName ?? base.userName).trim() || base.userName;
-  const incomingOrder = Array.isArray(raw.order) ? raw.order : [];
-  const mergedOrder = Array.from(new Set([...incomingOrder, ...DEFAULT_DIRECTORY_ORDER]));
+  const userName = text(raw.userName, base.userName);
   return {
     ...base,
-    ...raw,
     userName,
-    userInitials:
-      (raw.userInitials ?? computeInitials(userName)).trim().slice(0, 3).toUpperCase() || 'JM',
-    pinnedIds: Array.isArray(raw.pinnedIds) ? raw.pinnedIds : base.pinnedIds,
-    hiddenIds: Array.isArray(raw.hiddenIds) ? raw.hiddenIds : [],
-    order: mergedOrder,
-    customLinks: Array.isArray(raw.customLinks) ? raw.customLinks : [],
+    userSubtitle: text(raw.userSubtitle, base.userSubtitle),
+    userInitials: text(raw.userInitials, computeInitials(userName)).slice(0, 3).toUpperCase(),
+    ecosystemTitle: text(raw.ecosystemTitle, base.ecosystemTitle),
+    ecosystemSubtitle: text(raw.ecosystemSubtitle, base.ecosystemSubtitle),
+    activeCategory: CATEGORIES.includes(raw.activeCategory!) ? raw.activeCategory! : 'all',
+    pinnedIds: Array.isArray(raw.pinnedIds) ? strings(raw.pinnedIds) : base.pinnedIds,
+    hiddenIds: strings(raw.hiddenIds),
+    order: unique([...strings(raw.order), ...DEFAULT_DIRECTORY_ORDER]),
+    customLinks: normalizeLinks(raw.customLinks),
     companionUrls: {
-      atelier: raw.companionUrls?.atelier ?? '',
-      unumbral: raw.companionUrls?.unumbral ?? '',
-      arena: raw.companionUrls?.arena ?? '',
+      atelier: safeUrl(raw.companionUrls?.atelier),
+      unumbral: safeUrl(raw.companionUrls?.unumbral),
+      arena: safeUrl(raw.companionUrls?.arena),
     },
+    deletedLinkIds: strings(raw.deletedLinkIds).slice(-200),
+    routeLog: mergeRouteLogs(raw.routeLog, null),
     updatedAt: Number(raw.updatedAt) || 0,
   };
+}
+
+/**
+ * Gana el más reciente, pero los accesos y la Ruta se unen (los borrados quedan marcados).
+ * `union` (primera vez que se juntan dos equipos) también une fijados y ocultos.
+ */
+export function mergeConfigs(local: DirectoryConfig, incoming: DirectoryConfig, union = false): DirectoryConfig {
+  const [newer, older] = incoming.updatedAt > local.updatedAt ? [incoming, local] : [local, incoming];
+  const deleted = unique([...local.deletedLinkIds, ...incoming.deletedLinkIds]).slice(-200);
+  const links = new Map([...older.customLinks, ...newer.customLinks].map((c) => [c.id, c]));
+  deleted.forEach((id) => links.delete(id));
+  return {
+    ...newer,
+    pinnedIds: union ? unique([...newer.pinnedIds, ...older.pinnedIds]) : newer.pinnedIds,
+    hiddenIds: union ? unique([...newer.hiddenIds, ...older.hiddenIds]) : newer.hiddenIds,
+    order: unique([...newer.order, ...older.order]).filter((id) => !deleted.includes(id)),
+    customLinks: [...links.values()],
+    deletedLinkIds: deleted,
+    routeLog: mergeRouteLogs(local.routeLog, incoming.routeLog),
+  };
+}
+
+/** Un .json solo sirve si trae una configuración reconocible: importar otra cosa no debe vaciar nada. */
+export function isDirectoryConfig(raw: unknown): raw is Partial<DirectoryConfig> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const c = raw as Record<string, unknown>;
+  return ['order', 'pinnedIds', 'customLinks'].some((key) => Array.isArray(c[key]));
+}
+
+/** Qué cambiaría al reemplazar `current` por `raw`, en frases para la confirmación. */
+export function previewReplace(current: DirectoryConfig, raw: Partial<DirectoryConfig>): string[] {
+  const next = normalizeConfig(raw);
+  const titles = (list: CustomDirectoryLink[], other: CustomDirectoryLink[]) =>
+    list.filter((c) => !other.some((o) => o.title === c.title && o.url === c.url)).map((c) => c.title);
+  const gone = titles(current.customLinks, next.customLinks);
+  const added = titles(next.customLinks, current.customLinks);
+  const rejected = (Array.isArray(raw.customLinks) ? raw.customLinks.length : 0) - next.customLinks.length;
+  return [
+    `Nombre: ${current.userName} → ${next.userName}`,
+    `Accesos propios: ${current.customLinks.length} → ${next.customLinks.length}`,
+    gone.length ? `Se quitan: ${gone.join(', ')}` : '',
+    added.length ? `Se agregan: ${added.join(', ')}` : '',
+    `Fijados: ${current.pinnedIds.length} → ${next.pinnedIds.length}`,
+    `Ocultos: ${current.hiddenIds.length} → ${next.hiddenIds.length}`,
+    rejected > 0 ? `${rejected} ${rejected === 1 ? 'acceso descartado' : 'accesos descartados'} por dirección no permitida` : '',
+  ].filter(Boolean);
+}
+
+/** Lo que el usuario ve y decidió: para saber si hace falta preguntar. */
+function visibleShape(c: DirectoryConfig): string {
+  return JSON.stringify([c.userName, c.userInitials, c.pinnedIds, c.hiddenIds, c.order, c.customLinks, c.companionUrls]);
+}
+
+function syncTarget(): string {
+  const cfg = cloudSync.getConfig();
+  return `${cfg.supabaseUrl}|${cfg.spaceCode}`;
 }
 
 class DirectoryStore {
@@ -167,21 +279,127 @@ class DirectoryStore {
     }
   }
 
+  private persist(): boolean {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private notify(): void {
+    this.listeners.forEach((fn) => fn());
+  }
+
+  private schedulePush(): void {
+    if (!cloudSync.isConfigured() || !cloudSync.getConfig().autoSync) return;
+    window.clearTimeout(this.pushTimer);
+    this.pushTimer = window.setTimeout(() => void this.pushNow(), 900);
+  }
+
   private save(syncCloud = true): void {
     // Lo que no se sube (p. ej. la categoría abierta) no debe ganarle a la nube por fecha.
     if (syncCloud) this.config.updatedAt = Date.now();
+    this.persist();
+    this.notify();
+    if (syncCloud) this.schedulePush();
+  }
+
+  /** Otra pestaña cambió la configuración. */
+  public reload(): void {
+    this.config = this.load();
+  }
+
+  public hasSynced(): boolean {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
+      return localStorage.getItem(SYNCED_KEY) === syncTarget();
     } catch {
-      // Ignore storage error
+      return false;
     }
-    this.listeners.forEach((fn) => fn());
-    if (syncCloud && cloudSync.isConfigured() && cloudSync.getConfig().autoSync) {
-      window.clearTimeout(this.pushTimer);
-      this.pushTimer = window.setTimeout(() => {
-        void cloudSync.pushScope('directory_config', this.config, this.config.updatedAt);
-      }, 900);
+  }
+
+  public markSynced(): void {
+    try {
+      localStorage.setItem(SYNCED_KEY, syncTarget());
+    } catch {
+      // Sin almacenamiento se volverá a preguntar.
     }
+  }
+
+  public clearSynced(): void {
+    try {
+      localStorage.removeItem(SYNCED_KEY);
+    } catch {
+      // Nada que borrar.
+    }
+  }
+
+  /** Primera vez contra esta nube, con cambios propios distintos: hay que preguntar antes de pisar nada. */
+  public needsCloudChoice(remote: Partial<DirectoryConfig> | null | undefined): boolean {
+    if (!remote || this.hasSynced() || this.config.updatedAt === 0) return false;
+    return visibleShape(normalizeConfig(remote)) !== visibleShape(this.config);
+  }
+
+  private backup(): boolean {
+    try {
+      localStorage.setItem(BACKUP_KEY, JSON.stringify(this.config));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public getBackup(): DirectoryConfig | null {
+    try {
+      const raw = localStorage.getItem(BACKUP_KEY);
+      return raw ? normalizeConfig(JSON.parse(raw) as Partial<DirectoryConfig>) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Sustituye la configuración (importar o deshacer). Guarda antes una copia; sin copia no toca nada.
+   * Lo que desaparece queda marcado como borrado para que la nube no lo reviva.
+   */
+  public replaceConfig(raw: Partial<DirectoryConfig>): boolean {
+    const next = normalizeConfig(raw);
+    const gone = this.config.deletedLinkIds;
+    // Un acceso recuperado estrena id: otro equipo aún recuerda el anterior como borrado.
+    next.customLinks.forEach((link) => {
+      if (!gone.includes(link.id)) return;
+      const id = `${link.id}-r${Date.now().toString(36)}`;
+      const rename = (x: string) => (x === link.id ? id : x);
+      next.order = next.order.map(rename);
+      next.pinnedIds = next.pinnedIds.map(rename);
+      next.hiddenIds = next.hiddenIds.map(rename);
+      link.id = id;
+    });
+    const kept = new Set(next.customLinks.map((c) => c.id));
+    next.deletedLinkIds = unique([...gone, ...next.deletedLinkIds, ...this.config.customLinks.map((c) => c.id)])
+      .filter((id) => !kept.has(id))
+      .slice(-200);
+    next.routeLog = mergeRouteLogs(this.config.routeLog, next.routeLog);
+    next.updatedAt = Date.now();
+    if (!this.backup()) return false;
+    this.config = next;
+    this.persist();
+    this.notify();
+    return true;
+  }
+
+  public markRoute(day: string, stepId: DailyRouteStepId, done: boolean): void {
+    this.config.routeLog = mergeRouteLogs(this.config.routeLog, {
+      [day]: { [stepId]: done ? Date.now() : -Date.now() },
+    });
+    // Sin tocar updatedAt: marcar un paso no debe ganarle a la nube el orden ni los accesos.
+    this.persist();
+    this.schedulePush();
+  }
+
+  public routeDay(day: string): Partial<Record<DailyRouteStepId, number>> {
+    return { ...this.config.routeLog[day] };
   }
 
   public get(): DirectoryConfig {
@@ -192,6 +410,8 @@ class DirectoryStore {
       order: [...this.config.order],
       customLinks: this.config.customLinks.map((c) => ({ ...c })),
       companionUrls: { ...this.config.companionUrls },
+      deletedLinkIds: [...this.config.deletedLinkIds],
+      routeLog: structuredClone(this.config.routeLog),
     };
   }
 
@@ -253,20 +473,28 @@ class DirectoryStore {
     return () => this.listeners.delete(fn);
   }
 
-  public applyRemote(remote: Partial<DirectoryConfig> | null | undefined, force = false): boolean {
+  public applyRemote(
+    remote: Partial<DirectoryConfig> | null | undefined,
+    opts: { force?: boolean; rowUpdatedAt?: number; union?: boolean } = {}
+  ): boolean {
     if (!remote) return false;
     const incoming = normalizeConfig(remote);
-    if (force || incoming.updatedAt > this.config.updatedAt) {
-      this.config = incoming;
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
-      } catch {
-        // Ignore storage error
-      }
-      this.listeners.forEach((fn) => fn());
-      return true;
+    incoming.updatedAt = Math.max(Number(opts.rowUpdatedAt) || 0, incoming.updatedAt);
+    let next: DirectoryConfig;
+    if (opts.force) {
+      if (!this.backup()) return false;
+      next = { ...incoming, routeLog: mergeRouteLogs(this.config.routeLog, incoming.routeLog) };
+    } else {
+      next = mergeConfigs(this.config, incoming, opts.union);
+      // Lo unido es nuevo: con la fecha vieja, otro equipo se quedaría con la suya.
+      if (opts.union) next.updatedAt = Date.now();
     }
-    return false;
+    next.activeCategory = this.config.activeCategory;
+    if (JSON.stringify(next) === JSON.stringify(this.config)) return false;
+    this.config = next;
+    this.persist();
+    this.notify();
+    return true;
   }
 
   public setCategory(cat: DirectoryCategory): void {
@@ -285,7 +513,7 @@ class DirectoryStore {
     arenaUrl?: string;
   }): void {
     if (patch.userName !== undefined) {
-      this.config.userName = patch.userName.trim() || 'Joseph Marquina';
+      this.config.userName = patch.userName.trim() || DEFAULT_NAME;
       if (!patch.userInitials?.trim()) {
         this.config.userInitials = computeInitials(this.config.userName);
       }
@@ -304,13 +532,13 @@ class DirectoryStore {
         patch.ecosystemSubtitle.trim() || 'Portal Central · Atelier Diario, UNUmbral y OMNI ARENA';
     }
     if (patch.atelierUrl !== undefined) {
-      this.config.companionUrls.atelier = patch.atelierUrl.trim();
+      this.config.companionUrls.atelier = safeUrl(patch.atelierUrl);
     }
     if (patch.unumbralUrl !== undefined) {
-      this.config.companionUrls.unumbral = patch.unumbralUrl.trim();
+      this.config.companionUrls.unumbral = safeUrl(patch.unumbralUrl);
     }
     if (patch.arenaUrl !== undefined) {
-      this.config.companionUrls.arena = patch.arenaUrl.trim();
+      this.config.companionUrls.arena = safeUrl(patch.arenaUrl);
     }
     this.save(true);
   }
@@ -347,13 +575,16 @@ class DirectoryStore {
     this.save(true);
   }
 
-  public addCustomLink(input: Omit<CustomDirectoryLink, 'id'>): CustomDirectoryLink {
+  /** null = la dirección no es http(s) ni una ruta relativa. */
+  public addCustomLink(input: Omit<CustomDirectoryLink, 'id'>): CustomDirectoryLink | null {
+    const url = safeUrl(input.url);
+    if (!url) return null;
     const id = `custom-${Date.now().toString(36)}`;
     const link: CustomDirectoryLink = {
       id,
       title: input.title.trim(),
       subtitle: input.subtitle.trim() || 'Acceso personalizado',
-      url: input.url.trim(),
+      url,
       category: input.category,
       accent: input.accent || '#0284c7',
       iconKey: input.iconKey || 'link',
@@ -365,6 +596,7 @@ class DirectoryStore {
   }
 
   public removeCustomLink(id: string): void {
+    this.config.deletedLinkIds = unique([...this.config.deletedLinkIds, id]).slice(-200);
     this.config.customLinks = this.config.customLinks.filter((c) => c.id !== id);
     this.config.order = this.config.order.filter((x) => x !== id);
     this.config.pinnedIds = this.config.pinnedIds.filter((x) => x !== id);
@@ -380,8 +612,16 @@ class DirectoryStore {
     this.save(true);
   }
 
-  public async pushNow(): Promise<boolean> {
-    return cloudSync.pushScope('directory_config', this.config, this.config.updatedAt || Date.now());
+  /** Descarga y fusiona antes de subir. No sube nada hasta que se resolvió la primera elección. */
+  public async pushNow(replace = false): Promise<boolean> {
+    if (!cloudSync.isConfigured() || !this.hasSynced()) return false;
+    if (!replace) {
+      const row = (await cloudSync.pullAllScopes()).directory_config;
+      if (cloudSync.lastError) return false;
+      if (row) this.applyRemote(row.payload as Partial<DirectoryConfig>, { rowUpdatedAt: row.updated_at });
+    }
+    // Una configuración de fábrica sube con fecha mínima para no ganarle a nadie.
+    return cloudSync.pushScope('directory_config', this.config, this.config.updatedAt || 1);
   }
 }
 
@@ -394,7 +634,7 @@ function appendEcoThemeParam(baseUrl: string, ecoTheme: 'light' | 'dark'): strin
 
 export function resolveEcoUrl(
   app: EcoAppId,
-  opts: { hash?: string; carryTheme?: boolean } = {}
+  opts: { hash?: string; carryTheme?: boolean; alwaysTheme?: boolean } = {}
 ): string {
   const cleanHash = opts.hash ? `#${opts.hash.replace(/^#/, '')}` : '';
   const carryTheme = opts.carryTheme !== false;
@@ -415,7 +655,7 @@ export function resolveEcoUrl(
     try {
       if (typeof window !== 'undefined' && carryTheme) {
         const targetOrigin = new URL(base, window.location.href).origin;
-        if (targetOrigin !== window.location.origin) {
+        if (opts.alwaysTheme || targetOrigin !== window.location.origin) {
           base = appendEcoThemeParam(base, ecoTheme);
         }
       }
@@ -455,10 +695,27 @@ export function resolveEcoUrl(
     crossOrigin = true;
   }
 
-  if (crossOrigin && carryTheme) {
+  if ((crossOrigin || opts.alwaysTheme) && carryTheme) {
     base = appendEcoThemeParam(base, ecoTheme);
   }
   return `${base}${cleanHash}`;
+}
+
+/**
+ * Los recientes se guardan como ruta publicada (`/atelier-diario/#x`). Aquí se traducen a la
+ * dirección que sirve en este equipo (puerto local, APK o GitHub Pages).
+ */
+export function localizeHref(href: string): { href: string; eco: boolean } {
+  for (const [app, path] of Object.entries(ECO_APP_PATH) as [EcoAppId, string][]) {
+    if (!href.startsWith(path)) continue;
+    const rest = href.slice(path.length);
+    const resolved =
+      !rest || rest.startsWith('#')
+        ? resolveEcoUrl(app, { hash: rest.slice(1) })
+        : `${resolveEcoUrl(app, { carryTheme: false })}${rest}`;
+    return { href: resolved, eco: true };
+  }
+  return { href, eco: false };
 }
 
 export function resolveEcosystemAppUrl(
@@ -521,27 +778,48 @@ function formatRelativeEs(ts: number): string {
   return diffD === 1 ? 'Ayer' : `Hace ${diffD} días`;
 }
 
+/** Datos que solo están en este navegador y se leen aparte (IndexedDB). */
+export interface LocalData {
+  docs?: number | null;
+  umbral?: UmbralData | null;
+  now?: Date;
+}
+
+function docsCount(local: number | null | undefined, remote: number | null | undefined): number {
+  try {
+    const count = local || remote || Number(localStorage.getItem(DOCS_CACHE_KEY)) || 0;
+    if (local != null || remote != null) localStorage.setItem(DOCS_CACHE_KEY, String(count));
+    return count;
+  } catch {
+    return local || remote || 0;
+  }
+}
+
 export function buildCompanionSummary(
   remoteScopes?: Partial<Record<EcosystemScope, { payload: unknown; updated_at: number }>>,
-  remoteDocsCount?: number | null
+  remoteDocsCount?: number | null,
+  local: LocalData = {}
 ): CompanionSummary {
+  const now = local.now ?? new Date();
   const summary: CompanionSummary = {
     atelierHasData: false,
     atelierTodayDone: 0,
-    atelierTotalModules: 10,
+    atelierTotalModules: 17,
     atelierTodayHabits: {},
     atelierStreak: 0,
     atelierResume: null,
     sharedRecent: [],
     pendingItems: [],
     recommendedItems: [],
-    docsCount: remoteDocsCount ?? 0,
+    docsCount: docsCount(local.docs, remoteDocsCount),
     unumbralHasData: false,
     unumbralCourses: 0,
     unumbralPendingTasks: 0,
     unumbralTodayClasses: 0,
     unumbralCycles: 0,
     unumbralUpdatedAt: 0,
+    unumbralActiveToday: false,
+    agenda: [],
     arenaHasData: false,
     arenaRank: '--',
     arenaOverall: 300,
@@ -555,7 +833,8 @@ export function buildCompanionSummary(
   let atelierRecents: SharedRecentEntry[] = [];
 
   try {
-    const today = todayStamp();
+    const today = todayStamp(now);
+    const yesterday = todayStamp(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
 
     // 1. Atelier Diario (remoto vs local atelier_diario_profile_v1 -> heredado atelier_profile_v2)
     interface AtelierProfileShape {
@@ -575,8 +854,8 @@ export function buildCompanionSummary(
         };
         reader?: { scrollByTitle?: Record<string, number> };
         language?: { missedOrthoIds?: string[] };
-        drawing?: { savedDrafts?: Record<string, unknown[]> };
-        calligraphy?: { savedStrokes?: Record<string, unknown[]> };
+        drawing?: { savedDrafts?: Record<string, unknown[]>; mastery?: Record<string, number> };
+        calligraphy?: { savedStrokes?: Record<string, unknown[]>; mastery?: Record<string, number> };
         typing?: { keyErrors?: Record<string, number> };
         calm?: { groundDone?: boolean[] };
         vault?: { reviewedToday?: number; dailyGoal?: number; lastReviewDay?: string };
@@ -597,10 +876,14 @@ export function buildCompanionSummary(
 
     if (atelier && typeof atelier === 'object') {
       summary.atelierHasData = true;
-      summary.atelierStreak = Number(atelier.dailyStreak ?? atelier.streak) || 0;
+      // Una racha sin actividad ni hoy ni ayer ya se cortó.
+      summary.atelierStreak =
+        atelier.lastActiveDay === today || atelier.lastActiveDay === yesterday
+          ? Number(atelier.dailyStreak ?? atelier.streak) || 0
+          : 0;
       if (atelier.todayHabits && typeof atelier.todayHabits === 'object') {
         const keys = Object.keys(atelier.todayHabits);
-        summary.atelierTotalModules = keys.length || 10;
+        summary.atelierTotalModules = keys.length || 17;
         if (atelier.lastActiveDay === today) {
           summary.atelierTodayHabits = Object.fromEntries(
             Object.entries(atelier.todayHabits).map(([k, v]) => [k, Boolean(v)])
@@ -611,7 +894,6 @@ export function buildCompanionSummary(
         }
       } else if (atelier.dailyTasks) {
         const todayMap = atelier.dailyTasks[today] ?? {};
-        summary.atelierTotalModules = 10;
         summary.atelierTodayHabits = Object.fromEntries(
           Object.entries(todayMap).map(([k, v]) => [k, Boolean(v)])
         );
@@ -677,7 +959,10 @@ export function buildCompanionSummary(
           priority: 'high',
         });
       }
-      const drawDrafts = Object.keys(pr?.drawing?.savedDrafts ?? {}).length;
+      // Igual que Atelier: desde 70 % de dominio el borrador deja de estar pendiente.
+      const drawDrafts = Object.keys(pr?.drawing?.savedDrafts ?? {}).filter(
+        (key) => !key.startsWith('lesson:') || (pr?.drawing?.mastery?.[key.slice(7)] ?? 0) < 70
+      ).length;
       if (drawDrafts > 0) {
         summary.pendingItems.push({
           title: `Borrador de Dibujo guardado (${drawDrafts})`,
@@ -688,7 +973,9 @@ export function buildCompanionSummary(
           priority: 'high',
         });
       }
-      const calDrafts = Object.keys(pr?.calligraphy?.savedStrokes ?? {}).length;
+      const calDrafts = Object.keys(pr?.calligraphy?.savedStrokes ?? {}).filter(
+        (key) => (pr?.calligraphy?.mastery?.[key] ?? 0) < 70
+      ).length;
       if (calDrafts > 0) {
         summary.pendingItems.push({
           title: 'Hoja de Caligrafía en curso',
@@ -710,11 +997,6 @@ export function buildCompanionSummary(
           cta: 'Continuar calma',
         });
       }
-    }
-
-    if (remoteDocsCount === null || remoteDocsCount === undefined) {
-      const parsedDocs = safeJsonParse<unknown[]>(localStorage.getItem('atelier_docs_local_v1'));
-      if (Array.isArray(parsedDocs)) summary.docsCount = parsedDocs.length;
     }
 
     // 2. UNUmbral (remoto unumbral_backup -> local unumbral_last_snapshot_v1 -> heredado atelier_umbral_snapshot_v1)
@@ -751,7 +1033,8 @@ export function buildCompanionSummary(
     );
     const localSnapTs = Number(localUmbralSnap?.updatedAt) || 0;
 
-    if (remoteUmbral && (!localUmbralSnap || remoteUmbralTs >= localSnapTs)) {
+    const useRemoteUmbral = Boolean(remoteUmbral && (!localUmbralSnap || remoteUmbralTs >= localSnapTs));
+    if (useRemoteUmbral && remoteUmbral) {
       const uData = remoteUmbral.data || remoteUmbral;
       summary.unumbralHasData = true;
       summary.unumbralCourses = Array.isArray(uData.cursos) ? uData.cursos.length : 0;
@@ -788,15 +1071,30 @@ export function buildCompanionSummary(
       }
     }
 
+    const detail = (useRemoteUmbral
+      ? remoteUmbral!.data || remoteUmbral
+      : local.umbral || localUmbralLegacy?.data || localUmbralLegacy) as UmbralData | null | undefined;
+    // Sin resumen publicado, la base local de UNUmbral basta para contar.
+    if (!summary.unumbralHasData && detail) {
+      summary.unumbralHasData = true;
+      summary.unumbralCourses = detail.cursos?.length ?? 0;
+      summary.unumbralPendingTasks = (detail.tareas ?? []).filter(
+        (t) => t.estado !== 'completed' && t.completada !== true
+      ).length;
+    }
+    if (detail) {
+      const agenda = buildAgenda(detail, now);
+      summary.unumbralTodayClasses = agenda.todayClasses;
+      summary.agenda = [agenda.nextClass, agenda.nextTask, agenda.freeNow].filter(Boolean);
+    }
+    summary.unumbralActiveToday = [localSnapTs, remoteUmbralTs].some((ts) => ts > 0 && todayStamp(new Date(ts)) === today);
+
     // 3. OMNI ARENA (remoto arena_profile vs local omni_arena_profile_v1)
     interface ArenaNeuroShape {
       neuroScore?: number;
       score?: number;
       pillars?: Record<string, number | { score?: number; value?: number }>;
-      dailyCompletedDate?: string;
-      lastDailyDay?: string;
-      lastDailyDate?: string;
-      completedDays?: string[];
+      dailyPlan?: { day?: string; steps?: { completed?: boolean }[] };
     }
     interface ArenaProfileShape {
       level?: number;
@@ -876,11 +1174,9 @@ export function buildCompanionSummary(
         }
       }
 
+      const plan = arena.neuro?.dailyPlan;
       summary.arenaNeuroDailyDone = Boolean(
-        arena.neuro?.dailyCompletedDate === today ||
-          arena.neuro?.lastDailyDay === today ||
-          arena.neuro?.lastDailyDate === today ||
-          (Array.isArray(arena.neuro?.completedDays) && arena.neuro.completedDays.includes(today))
+        plan?.day === today && Array.isArray(plan.steps) && plan.steps.length > 0 && plan.steps.every((s) => s?.completed)
       );
 
       summary.arenaUpdatedAt = Math.max(remoteArenaTs, localArenaTs);
@@ -898,7 +1194,7 @@ export function buildCompanionSummary(
       });
     }
 
-    const hour = new Date().getHours();
+    const hour = now.getHours();
     if (summary.unumbralPendingTasks > 0) {
       summary.recommendedItems.push({
         title: 'Organiza tu tarea urgente con plantilla Cornell',
@@ -973,165 +1269,201 @@ const VALID_ROUTE_STEP_IDS: DailyRouteStepId[] = [
   'step-body-skill',
 ];
 
-export function readDailyRouteDone(day = todayStamp()): DailyRouteStepId[] {
+function readRouteState(day: string): DailyRouteState | null {
   try {
     const parsed = safeJsonParse<DailyRouteState>(localStorage.getItem(DAILY_ROUTE_STORAGE_KEY));
-    if (!parsed || parsed.day !== day || !Array.isArray(parsed.doneIds)) {
-      return [];
-    }
-    return parsed.doneIds.filter((id): id is DailyRouteStepId =>
-      VALID_ROUTE_STEP_IDS.includes(id)
-    );
+    return parsed && parsed.day === day ? parsed : null;
   } catch {
-    return [];
+    return null;
   }
+}
+
+function writeRouteState(state: DailyRouteState): void {
+  try {
+    localStorage.setItem(DAILY_ROUTE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function readDailyRouteDone(day = todayStamp()): DailyRouteStepId[] {
+  const log = directoryStore.routeDay(day);
+  const local = readRouteState(day)?.doneIds;
+  return VALID_ROUTE_STEP_IDS.filter((id) =>
+    log[id] ? log[id]! > 0 : Array.isArray(local) && local.includes(id)
+  );
 }
 
 export function toggleDailyRouteStep(
   stepId: DailyRouteStepId,
   day = todayStamp()
 ): DailyRouteStepId[] {
-  const current = readDailyRouteDone(day);
-  const next = current.includes(stepId)
-    ? current.filter((id) => id !== stepId)
-    : [...current, stepId];
-  const state: DailyRouteState = { day, doneIds: next };
-  try {
-    localStorage.setItem(DAILY_ROUTE_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage error
-  }
+  const done = !readDailyRouteDone(day).includes(stepId);
+  directoryStore.markRoute(day, stepId, done);
+  const next = readDailyRouteDone(day);
+  writeRouteState({ ...readRouteState(day), day, doneIds: next });
   return next;
 }
 
+/** Deja en el historial lo que las apps ya registraron, aunque no se marque a mano. */
+export function recordRoute(plan: DailyRoutePlan): void {
+  const log = directoryStore.routeDay(plan.day);
+  plan.steps.forEach((step) => {
+    if (step.auto && !((log[step.id] ?? 0) > 0)) directoryStore.markRoute(plan.day, step.id, true);
+  });
+}
+
+function pickSteps(summary: CompanionSummary, hour: number): DailyRoutePick {
+  const habits = summary.atelierTodayHabits ?? {};
+  return {
+    hour,
+    direction: summary.unumbralPendingTasks > 0 && hour >= 10 && hour < 19 ? 'unumbral' : 'compass',
+    skill:
+      !habits.vitality && hour >= 9 && hour < 20
+        ? 'vitality'
+        : !(habits.read || habits.reader)
+          ? 'reader'
+          : !habits.mindset
+            ? 'mindset'
+            : 'guides',
+  };
+}
+
+const SKILL_STEPS = {
+  vitality: {
+    title: 'Postura Pro y pausa corporal',
+    subtitle: 'Activa el monitor webcam o 1 micro-pausa del mapa corporal en 4 min.',
+    cta: 'Ir a Postura Pro',
+    accent: '#0284c7',
+    habits: ['vitality'],
+  },
+  reader: {
+    title: 'Biblioteca y lectura rápida RSVP',
+    subtitle: 'Lee un bloque breve con ritmo WPM y fija una idea clave.',
+    cta: 'Abrir Biblioteca',
+    accent: '#2563eb',
+    habits: ['read', 'reader'],
+  },
+  mindset: {
+    title: 'Criterio y Creatividad (SCAMPER)',
+    subtitle: 'Activa pensamiento lateral o registra una frase con criterio propio.',
+    cta: 'Ir a Creatividad',
+    accent: '#ca8a04',
+    habits: ['mindset'],
+  },
+  guides: {
+    title: 'Rutas y YouTube · Micro-práctica',
+    subtitle: 'Avanza 4 min en origami, dibujo o caligrafía con guía visual.',
+    cta: 'Abrir Rutas',
+    accent: '#dc2626',
+    habits: ['guides', 'drawing', 'calligraphy'],
+  },
+};
+
 export function buildDailyRoutePlan(
   summary: CompanionSummary,
-  opts?: { hour?: number; day?: string; doneIds?: DailyRouteStepId[] }
+  opts?: { hour?: number; day?: string; doneIds?: DailyRouteStepId[]; persist?: boolean }
 ): DailyRoutePlan {
   const day = opts?.day ?? todayStamp();
   const hour = opts?.hour ?? new Date().getHours();
   const doneIds = opts?.doneIds ?? readDailyRouteDone(day);
+  const habits = summary.atelierTodayHabits ?? {};
+
+  // Los 3 pasos se eligen una vez al día: completar uno lo marca, no lo cambia por otro.
+  const stored = readRouteState(day);
+  const pick = stored?.pick ?? pickSteps(summary, hour);
+  if (!stored?.pick && opts?.persist !== false) writeRouteState({ day, doneIds: stored?.doneIds ?? [], pick });
 
   const periodLabel =
     hour < 12 ? 'Bloque de mañana' : hour < 19 ? 'Bloque de tarde' : 'Cierre de noche';
 
+  const step = (base: Omit<DailyRouteStep, 'done' | 'auto'>, auto: boolean): DailyRouteStep => ({
+    ...base,
+    auto,
+    done: auto || doneIds.includes(base.id),
+  });
+
   // Paso 1 (3 min): Enfoque y Dirección
-  const useUnumbralFocus = summary.unumbralPendingTasks > 0 && hour >= 10 && hour < 19;
-  const step1: DailyRouteStep = useUnumbralFocus
-    ? {
-        id: 'step-direction',
-        order: 1,
-        minutes: 3,
-        pillar: 'Enfoque y Dirección',
-        title: 'Revisión rápida de tareas UNUmbral',
-        subtitle: `${summary.unumbralPendingTasks} ${
-          summary.unumbralPendingTasks === 1 ? 'tarea pendiente' : 'tareas pendientes'
-        } · elige la prioridad #1 del día.`,
-        href: resolveEcosystemAppUrl('unumbral'),
-        cta: 'Abrir UNUmbral',
-        accent: '#1d4ed8',
-        done: doneIds.includes('step-direction'),
-      }
-    : {
-        id: 'step-direction',
-        order: 1,
-        minutes: 3,
-        pillar: 'Enfoque y Dirección',
-        title:
-          hour < 12
-            ? 'Brújula Personal · Diario 3 min'
-            : hour < 19
-              ? 'Brújula Personal · Metas 90d'
-              : 'Brújula Personal · Cierre 3 min',
-        subtitle:
-          hour < 12
-            ? 'Define intención, revisa tus metas 90d y protege tus anti-hábitos.'
-            : hour < 19
-              ? 'Reajusta tu rumbo del bloque en 3 min sin saturarte.'
-              : 'Registra 1 logro del día y deja clara la intención de mañana.',
-        href: resolveEcosystemAppUrl('atelier', 'compass'),
-        cta: 'Abrir Brújula',
-        accent: '#7c3aed',
-        done: doneIds.includes('step-direction'),
-      };
+  const tasks = summary.unumbralPendingTasks;
+  const step1 =
+    pick.direction === 'unumbral'
+      ? step(
+          {
+            id: 'step-direction',
+            order: 1,
+            minutes: 3,
+            pillar: 'Enfoque y Dirección',
+            title: 'Revisión rápida de tareas UNUmbral',
+            subtitle: tasks
+              ? `${tasks} ${tasks === 1 ? 'tarea pendiente' : 'tareas pendientes'} · elige la prioridad #1 del día.`
+              : 'Sin tareas pendientes: revisa la semana.',
+            href: resolveEcosystemAppUrl('unumbral'),
+            cta: 'Abrir UNUmbral',
+            accent: '#1d4ed8',
+          },
+          summary.unumbralActiveToday
+        )
+      : step(
+          {
+            id: 'step-direction',
+            order: 1,
+            minutes: 3,
+            pillar: 'Enfoque y Dirección',
+            title:
+              pick.hour < 12
+                ? 'Brújula Personal · Diario 3 min'
+                : pick.hour < 19
+                  ? 'Brújula Personal · Metas 90d'
+                  : 'Brújula Personal · Cierre 3 min',
+            subtitle:
+              pick.hour < 12
+                ? 'Define intención, revisa tus metas 90d y protege tus anti-hábitos.'
+                : pick.hour < 19
+                  ? 'Reajusta tu rumbo del bloque en 3 min sin saturarte.'
+                  : 'Registra 1 logro del día y deja clara la intención de mañana.',
+            href: resolveEcosystemAppUrl('atelier', 'compass'),
+            cta: 'Abrir Brújula',
+            accent: '#7c3aed',
+          },
+          Boolean(habits.compass)
+        );
 
   // Paso 2 (8 min): Entrenamiento Cognitivo
-  const neuroSubtitle =
-    summary.arenaNeuroScore !== null
-      ? summary.arenaNeuroDailyDone
-        ? `NeuroScore ${summary.arenaNeuroScore} · sesión detectada hoy; puedes reforzar o marcar listo.`
-        : `NeuroScore ${summary.arenaNeuroScore} · sesión diaria guiada de memoria, lógica y velocidad.`
-      : 'Test cognitivo base o sesión diaria de 8 min en NeuroNation++ Lab.';
+  const step2 = step(
+    {
+      id: 'step-neuro',
+      order: 2,
+      minutes: 8,
+      pillar: 'Entrenamiento Cognitivo',
+      title: 'NeuroNation++ · Sesión Diaria',
+      subtitle: summary.arenaNeuroDailyDone
+        ? 'Sesión diaria completada hoy.'
+        : summary.arenaNeuroScore !== null
+          ? `NeuroScore ${summary.arenaNeuroScore} · sesión diaria guiada de memoria, lógica y velocidad.`
+          : 'Test cognitivo base o sesión diaria de 8 min en NeuroNation++ Lab.',
+      href: resolveEcosystemAppUrl('arena', 'neurolab'),
+      cta: 'Abrir NeuroLab',
+      accent: '#4f46e5',
+    },
+    summary.arenaNeuroDailyDone
+  );
 
-  const step2: DailyRouteStep = {
-    id: 'step-neuro',
-    order: 2,
-    minutes: 8,
-    pillar: 'Entrenamiento Cognitivo',
-    title: 'NeuroNation++ · Sesión Diaria',
-    subtitle: neuroSubtitle,
-    href: resolveEcosystemAppUrl('arena', 'neurolab'),
-    cta: 'Abrir NeuroLab',
-    accent: '#4f46e5',
-    done: doneIds.includes('step-neuro'),
-  };
-
-  // Paso 3 (4 min): Cuerpo o Habilidad según lo que falte hoy
-  const habits = summary.atelierTodayHabits ?? {};
-  let step3: DailyRouteStep;
-  if (!habits.vitality && hour >= 9 && hour < 20) {
-    step3 = {
+  // Paso 3 (4 min): Cuerpo o Habilidad
+  const skill = SKILL_STEPS[pick.skill] ?? SKILL_STEPS.guides;
+  const step3 = step(
+    {
       id: 'step-body-skill',
       order: 3,
       minutes: 4,
       pillar: 'Cuerpo o Habilidad',
-      title: 'Postura Pro y pausa corporal',
-      subtitle: 'Activa el monitor webcam o 1 micro-pausa del mapa corporal en 4 min.',
-      href: resolveEcosystemAppUrl('atelier', 'vitality'),
-      cta: 'Ir a Postura Pro',
-      accent: '#0284c7',
-      done: doneIds.includes('step-body-skill'),
-    };
-  } else if (!habits.reader) {
-    step3 = {
-      id: 'step-body-skill',
-      order: 3,
-      minutes: 4,
-      pillar: 'Cuerpo o Habilidad',
-      title: 'Biblioteca y lectura rápida RSVP',
-      subtitle: 'Lee un bloque breve con ritmo WPM y fija una idea clave.',
-      href: resolveEcosystemAppUrl('atelier', 'reader'),
-      cta: 'Abrir Biblioteca',
-      accent: '#2563eb',
-      done: doneIds.includes('step-body-skill'),
-    };
-  } else if (!habits.mindset) {
-    step3 = {
-      id: 'step-body-skill',
-      order: 3,
-      minutes: 4,
-      pillar: 'Cuerpo o Habilidad',
-      title: 'Criterio y Creatividad (SCAMPER)',
-      subtitle: 'Activa pensamiento lateral o registra una frase con criterio propio.',
-      href: resolveEcosystemAppUrl('atelier', 'mindset'),
-      cta: 'Ir a Creatividad',
-      accent: '#ca8a04',
-      done: doneIds.includes('step-body-skill'),
-    };
-  } else {
-    step3 = {
-      id: 'step-body-skill',
-      order: 3,
-      minutes: 4,
-      pillar: 'Cuerpo o Habilidad',
-      title: 'Rutas y YouTube · Micro-práctica',
-      subtitle: 'Avanza 4 min en origami, dibujo o caligrafía con guía visual.',
-      href: resolveEcosystemAppUrl('atelier', 'guides'),
-      cta: 'Abrir Rutas',
-      accent: '#dc2626',
-      done: doneIds.includes('step-body-skill'),
-    };
-  }
+      title: skill.title,
+      subtitle: skill.subtitle,
+      href: resolveEcosystemAppUrl('atelier', pick.skill),
+      cta: skill.cta,
+      accent: skill.accent,
+    },
+    skill.habits.some((h) => habits[h])
+  );
 
   const steps: DailyRouteStep[] = [step1, step2, step3];
   const completedCount = steps.filter((s) => s.done).length;

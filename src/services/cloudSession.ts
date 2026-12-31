@@ -1,5 +1,6 @@
 // Sesión de Supabase Auth compartida por las apps del ecosistema (mismo origen, misma clave de localStorage).
-// Copia idéntica en directorio, omni-arena y omni-life; UNUmbral tiene la suya en lib/cloudSession.js.
+// omni-arena y omni-life tienen su copia (aquí, además, se avisa si el almacenamiento está lleno);
+// UNUmbral tiene la suya en lib/cloudSession.js.
 export const SESSION_KEY = 'omni_cloud_session_v1';
 
 interface Project {
@@ -49,9 +50,18 @@ function store(url: string, data: TokenResponse): CloudSession {
     refreshToken: data.refresh_token,
     expiresAt: Date.now() + data.expires_in * 1000,
   };
-  localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  } catch {
+    throw new StorageFullError();
+  }
   return session;
 }
+
+export const STORAGE_FULL_MESSAGE =
+  'El almacenamiento del navegador está lleno: exporta un respaldo, libera espacio y vuelve a iniciar sesión.';
+
+class StorageFullError extends Error {}
 
 export async function signIn(p: Project, email: string, password: string): Promise<{ ok: boolean; message: string }> {
   try {
@@ -67,8 +77,8 @@ export async function signIn(p: Project, email: string, password: string): Promi
     if (res.status === 429) return { ok: false, message: 'Demasiados intentos: espera un minuto.' };
     if (res.status === 400) return { ok: false, message: 'Correo o contraseña incorrectos.' };
     return { ok: false, message: 'Supabase no aceptó el inicio de sesión. Revisa la dirección y la clave.' };
-  } catch {
-    return { ok: false, message: 'Sin conexión con Supabase.' };
+  } catch (err) {
+    return { ok: false, message: err instanceof StorageFullError ? STORAGE_FULL_MESSAGE : 'Sin conexión con Supabase.' };
   }
 }
 
@@ -97,7 +107,12 @@ async function refresh(p: Project): Promise<string | null> {
       // Si mientras llegaba cerraron sesión o entraron de nuevo, no se pisa.
       const now = getSession(p.supabaseUrl);
       if (now?.refreshToken !== s.refreshToken) return now?.accessToken ?? null;
-      return store(p.supabaseUrl, data).accessToken;
+      try {
+        return store(p.supabaseUrl, data).accessToken;
+      } catch {
+        // Sin sitio para guardarla: al menos esta petición usa el token nuevo.
+        return data.access_token;
+      }
     }
     // Sesión revocada o vencida: se cierra para que la app pida entrar otra vez.
     if ([400, 401, 403].includes(res.status) && getSession(p.supabaseUrl)?.refreshToken === s.refreshToken) {

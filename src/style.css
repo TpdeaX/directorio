@@ -231,6 +231,7 @@ svg {
 }
 
 .eco-switch-link.is-current {
+  pointer-events: none;
   background: var(--isom-course-soft);
   border-color: var(--isom-course);
   color: var(--isom-course);
@@ -775,42 +776,6 @@ svg {
   color: var(--isom-ink-2);
 }
 
-/* Terrain KPIs */
-.dir-hero-kpis {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.dir-kpi {
-  background: var(--isom-surface);
-  border: 1px solid var(--isom-border);
-  border-radius: var(--radius-md);
-  padding: 9px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.dir-kpi span {
-  font-size: 0.68rem;
-  font-weight: 600;
-  color: var(--isom-ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dir-kpi strong {
-  font-family: var(--font-mono);
-  font-size: 1.12rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--isom-ink);
-  line-height: 1.2;
-}
-
-/* Cockpit Lists (Pending & Recommended) */
 .dir-card-head {
   display: flex;
   align-items: center;
@@ -1240,13 +1205,6 @@ svg {
   gap: 12px;
 }
 
-/* La entrada con usuario es otro bloque: que no parezca parte de la llave rápida. */
-.dir-form + .dir-form[data-cloud-panel] {
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid var(--isom-border);
-}
-
 .dir-form label {
   display: flex;
   flex-direction: column;
@@ -1259,7 +1217,8 @@ svg {
 .dir-form input[type='text'],
 .dir-form input[type='url'],
 .dir-form input[type='email'],
-.dir-form input[type='password'] {
+.dir-form input[type='password'],
+.dir-form textarea {
   min-height: 38px;
   padding: 6px 11px;
   border-radius: var(--radius-sm);
@@ -1267,15 +1226,6 @@ svg {
   background: var(--isom-ground);
   color: var(--isom-ink);
   font-size: 0.88rem;
-}
-
-.dir-form input[type='color'] {
-  width: 52px;
-  height: 36px;
-  border: 1px solid var(--isom-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--isom-surface);
-  padding: 2px;
 }
 
 .dir-inline-check {
@@ -1533,10 +1483,205 @@ svg {
   font-weight: 800;
 }
 
+/* ==================== ACCESIBILIDAD Y AYUDAS ==================== */
+
+[hidden] {
+  display: none !important;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: fixed;
+  top: 8px;
+  left: 8px;
+  z-index: 60;
+  padding: 0 14px;
+  min-height: 38px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--isom-course);
+  background: var(--isom-surface);
+  color: var(--isom-ink);
+  font-weight: 700;
+  transform: translateY(-200%);
+}
+
+.skip-link:focus-visible {
+  transform: none;
+}
+
+.dir-label-short {
+  display: none;
+}
+
+.dir-search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.dir-agenda {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--isom-ink-2);
+}
+
+.dir-route-check[aria-disabled='true'] {
+  cursor: default;
+}
+
+.dir-hint {
+  font-size: 0.76rem;
+  font-weight: 500;
+  color: var(--isom-ink-muted);
+}
+
+.dir-secret {
+  display: flex;
+  gap: 8px;
+}
+
+.dir-secret input {
+  flex: 1;
+  min-width: 0;
+}
+
+.dir-swatches {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--isom-ink-2);
+}
+
+.dir-swatches legend {
+  padding: 0;
+  margin-bottom: 5px;
+}
+
+.dir-swatches div {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.dir-swatches label {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.dir-swatches input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.dir-swatches span {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--sw);
+  border: 2px solid var(--isom-surface);
+  outline: 1px solid var(--isom-border-strong);
+  pointer-events: none;
+}
+
+.dir-swatches input:checked + span {
+  outline: 3px solid var(--isom-ink);
+}
+
+.dir-swatches input:focus-visible + span {
+  outline: 3px solid var(--isom-course);
+}
+
+.dir-tile[data-custom] .dir-domain-pill,
+.dir-tile[data-custom] .dir-tile-icon-box {
+  border: 1.5px solid var(--tile-accent);
+}
+
+.dir-btn-danger,
+.dir-btn-danger:hover:not(:disabled) {
+  border-color: var(--state-danger);
+  background: var(--state-danger);
+  color: var(--state-danger-ink);
+}
+
+.dir-ask p {
+  margin: 0;
+}
+
+.dir-ask textarea {
+  resize: vertical;
+  font-family: var(--font-mono);
+}
+
+.dir-cloud-session:not(:empty) {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--isom-border);
+}
+
+.dir-error-list {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 6px;
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.dir-error-list li {
+  padding: 7px 10px;
+  border: 1px solid var(--isom-border);
+  border-radius: var(--radius-sm);
+}
+
+.dir-error-list time {
+  color: var(--isom-ink-muted);
+  font-family: var(--font-mono);
+}
+
+.dir-update {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--isom-surface);
+  border: 1.5px solid var(--isom-course);
+  border-radius: var(--radius-md);
+  font-weight: 600;
+  animation: dir-enter 220ms ease-out;
+}
+
 /* ==================== RECORRIDO GUIADO ==================== */
 
 .eco-tour-ring {
   position: fixed;
+  pointer-events: none;
   inset: auto;
   margin: 0;
   padding: 0;
@@ -1615,9 +1760,6 @@ svg {
     padding: 20px 20px 40px;
   }
 
-  .dir-hero-kpis {
-    grid-template-columns: repeat(4, 1fr);
-  }
 }
 
 @media (max-width: 720px) {
@@ -1691,17 +1833,61 @@ svg {
     font-size: 0.78rem;
   }
 
-  .dir-theme-btn span {
+  .dir-topbar-actions {
+    flex-wrap: wrap;
+  }
+
+  .dir-label-full,
+  .dir-profile-chip svg {
     display: none;
+  }
+
+  .dir-label-short {
+    display: inline;
+  }
+
+  /* Objetivos táctiles de 44 px. */
+  .dir-btn,
+  .dir-tab,
+  .dir-cloud-pill,
+  .dir-profile-chip,
+  .dir-sos-btn,
+  .eco-switch-link,
+  .dir-search-input,
+  .dir-route-step-action,
+  .dir-preset-chip,
+  .dir-cselect-trigger,
+  .dir-form input:not([type="checkbox"]):not([type="radio"]),
+  .dir-inline-check,
+  .skip-link {
+    min-height: 44px;
+  }
+
+  .dir-close-btn,
+  .dir-ctrl-btn,
+  .dir-search-clear,
+  .dir-help-btn,
+  .dir-route-check {
+    width: 44px;
+    min-width: 44px;
+    height: 44px;
+  }
+
+  .dir-route-step {
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+  }
+
+  .dir-route-step:not(:last-child)::after {
+    left: 21px;
+  }
+
+  .dir-search-input {
+    padding-right: 54px;
   }
 
   .dir-course-col,
   .dir-terrain-col {
     padding: 16px 14px 28px;
-  }
-
-  .dir-hero-kpis {
-    grid-template-columns: repeat(2, 1fr);
   }
 
   .dir-overview-grid {
@@ -1732,6 +1918,7 @@ svg {
   /* Sin desplazamiento: queda el fundido. */
   .dir-modal.is-entering,
   .dir-picker,
+  .dir-update,
   #eco-spotlight-tour {
     animation-name: dir-fade;
   }
